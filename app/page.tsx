@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { GenerationReviewPanel } from './components/generation-review-panel';
+import { PromptAdapterPanel } from './components/prompt-adapter-panel';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
+import { buildExportArtifacts, sanitizeFilename, type ExportArtifact } from '../lib/export-package';
 import type { GenerationReview } from '../lib/generation-review';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
-type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history' | 'results';
+type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history' | 'results' | 'adapters';
 type EditableShotField =
   | 'duration'
   | 'visual'
@@ -51,6 +53,7 @@ const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'evaluation', label: '生成前评测', step: '03' },
   { id: 'history', label: '版本记录', step: '04' },
   { id: 'results', label: '生成复盘', step: '05' },
+  { id: 'adapters', label: '平台适配', step: '06' },
 ];
 
 const editableShotFields: EditableShotField[] = [
@@ -382,6 +385,7 @@ export default function Home() {
   const [mode, setMode] = useState<'offline' | 'ai' | null>(null);
   const [note, setNote] = useState('');
   const [toast, setToast] = useState('');
+  const [exportOpen, setExportOpen] = useState(false);
 
   const totalDuration = useMemo(() => plan?.shots.reduce((sum, shot) => sum + shot.duration, 0) ?? 0, [plan]);
   const evaluationStale = dirtyShotIds.length > 0;
@@ -561,7 +565,7 @@ export default function Home() {
 
   const updateGenerationReview = (
     id: string,
-    patch: Partial<Pick<GenerationReview, 'model' | 'notes' | 'metrics'>>,
+    patch: Partial<Pick<GenerationReview, 'model' | 'cost' | 'generationSeconds' | 'notes' | 'metrics'>>,
   ) => {
     setGenerationReviews((current) =>
       current.map((review) => review.id === id ? { ...review, ...patch } : review),
@@ -586,17 +590,22 @@ export default function Home() {
     window.setTimeout(() => setToast(''), 1800);
   };
 
-  const exportPlan = () => {
+  const exportPlan = (artifact: ExportArtifact) => {
     if (!plan) return;
-    const body = [`# ${plan.title}`, '', plan.logline, '', `生成前评分：${plan.evaluation.totalScore}/100`, '', ...plan.shots.flatMap((shot, index) => [`## 镜头 ${index + 1}｜${shot.title}｜${shot.duration}秒`, '', `画面：${shot.visual}`, `动作：${shot.action}`, `运镜：${shot.camera}`, `旁白：${shot.voiceover}`, '', `图片 Prompt：${shot.imagePrompt}`, '', `视频 Prompt：${shot.videoPrompt}`, ''])].join('\n');
-    const url = URL.createObjectURL(new Blob([body], { type: 'text/markdown;charset=utf-8' }));
+    const url = URL.createObjectURL(new Blob([artifact.content], { type: artifact.mimeType }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `${plan.title}-分镜制作单.md`;
+    anchor.download = `${sanitizeFilename(plan.title)}-${artifact.id}.${artifact.extension}`;
     anchor.click();
     URL.revokeObjectURL(url);
-    setToast('制作单已导出');
+    setExportOpen(false);
+    setToast(`${artifact.label} 已导出`);
+    window.setTimeout(() => setToast(''), 1800);
   };
+
+  const exportArtifacts = plan
+    ? buildExportArtifacts({ input: evaluationInput, plan, reviews: generationReviews })
+    : [];
 
   return (
     <main className="min-h-screen bg-[#f5f4ef] text-[#22211f]">
@@ -604,7 +613,7 @@ export default function Home() {
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
           <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
           <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : '工作区已保存'}</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
-          <button onClick={exportPlan} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作单</button>
+          <div className="relative"><button onClick={() => setExportOpen((current) => !current)} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} aria-expanded={exportOpen} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作包 ▾</button>{exportOpen && <div className="absolute right-0 top-11 z-50 w-52 overflow-hidden rounded-2xl border border-black/10 bg-white p-2 shadow-2xl">{exportArtifacts.map((artifact) => <button key={artifact.id} onClick={() => exportPlan(artifact)} className="block w-full rounded-xl px-3 py-2.5 text-left text-xs text-black/60 transition hover:bg-[#edf3ef] hover:text-[#1f4f45]">{artifact.label}<span className="float-right text-[9px] uppercase text-black/30">.{artifact.extension}</span></button>)}</div>}</div>
         </div>
       </header>
 
@@ -637,6 +646,7 @@ export default function Home() {
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} />}
+                {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
               </div>
             </>
           )}

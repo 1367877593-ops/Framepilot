@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildNextRunPrompt,
   calculateGenerationScore,
+  compareModelExperiments,
   defaultReviewMetrics,
   generateReviewAdvice,
   GenerationReviewSchema,
@@ -136,4 +137,54 @@ test('全部高分时建议保持策略并进行单变量测试', () => {
   assert.equal(advice.length, 1);
   assert.equal(advice[0].metric, 'general');
   assert.match(advice[0].action, /单变量测试/);
+});
+
+function createReview(model: string, scores: [number, number, number], cost: number, seconds: number) {
+  return GenerationReviewSchema.parse({
+    id: crypto.randomUUID(),
+    shotId: 'shot-1',
+    createdAt: '08/22 10:00',
+    model,
+    cost,
+    generationSeconds: seconds,
+    notes: '',
+    asset: {
+      key: `workspaces/demo/shots/shot-1/${model}.png`,
+      fileName: `${model}.png`,
+      contentType: 'image/png',
+      size: 1024,
+      mediaType: 'image',
+    },
+    metrics: {
+      subjectConsistency: scores[0],
+      promptAlignment: scores[1],
+      detailQuality: scores[2],
+      actionCompletion: null,
+      temporalStability: null,
+    },
+  });
+}
+
+test('A/B 实验区分质量冠军、成本冠军与综合推荐', () => {
+  const comparison = compareModelExperiments([
+    createReview('即梦', [5, 5, 5], 4, 90),
+    createReview('即梦', [5, 4, 4], 4, 70),
+    createReview('可灵', [4, 4, 4], 1, 40),
+    createReview('可灵', [4, 4, 4], 1, 50),
+  ], 'shot-1');
+
+  assert.equal(comparison.qualityWinner, '即梦');
+  assert.equal(comparison.costWinner, '可灵');
+  assert.equal(comparison.recommendedModel, '可灵');
+  assert.equal(comparison.summaries.find((item) => item.model === '可灵')?.usableRate, 100);
+});
+
+test('没有模型达到可用线时优先继续优化质量最高者', () => {
+  const comparison = compareModelExperiments([
+    createReview('即梦', [3, 3, 3], 1, 30),
+    createReview('Runway', [3, 3, 2], 1, 30),
+  ], 'shot-1');
+
+  assert.equal(comparison.recommendedModel, '即梦');
+  assert.match(comparison.decision, /没有模型达到 80 分/);
 });

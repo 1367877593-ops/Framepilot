@@ -22,6 +22,8 @@ export const GenerationReviewSchema = z.object({
   shotId: z.string().min(1).max(100),
   createdAt: z.string().min(4).max(60),
   model: z.string().min(1).max(80),
+  cost: z.number().min(0).max(10000).default(0),
+  generationSeconds: z.number().int().min(0).max(86400).default(0),
   notes: z.string().max(800),
   asset: UploadedAssetSchema,
   metrics: ReviewMetricsSchema,
@@ -36,6 +38,22 @@ export type ReviewAdvice = {
   title: string;
   action: string;
   promptPatch: string;
+};
+export type ModelExperimentSummary = {
+  model: string;
+  resultCount: number;
+  averageScore: number;
+  usableRate: number;
+  totalCost: number;
+  averageSeconds: number;
+  costPerUsableResult: number | null;
+};
+export type ModelComparison = {
+  summaries: ModelExperimentSummary[];
+  qualityWinner: string | null;
+  costWinner: string | null;
+  recommendedModel: string | null;
+  decision: string;
 };
 
 export function calculateGenerationScore(metrics: ReviewMetrics) {
@@ -109,4 +127,76 @@ export function buildNextRunPrompt(review: GenerationReview, shot: Shot) {
   const basePrompt = review.asset.mediaType === 'image' ? shot.imagePrompt : shot.videoPrompt;
   const patches = generateReviewAdvice(review, shot).map((item) => item.promptPatch);
   return `${basePrompt}\n\n【基于真实结果的下一轮约束】\n${patches.map((patch, index) => `${index + 1}. ${patch}`).join('\n')}`;
+}
+
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
+
+export function compareModelExperiments(
+  reviews: GenerationReview[],
+  shotId: string,
+): ModelComparison {
+  const groups = new Map<string, GenerationReview[]>();
+  for (const review of reviews) {
+    if (review.shotId !== shotId) continue;
+    const model = review.model.trim();
+    groups.set(model, [...(groups.get(model) ?? []), review]);
+  }
+
+  const summaries = [...groups.entries()].map(([model, results]) => {
+    const scores = results.map((review) => calculateGenerationScore(review.metrics));
+    const usableCount = scores.filter((score) => score >= 80).length;
+    const totalCost = results.reduce((sum, review) => sum + review.cost, 0);
+    return {
+      model,
+      resultCount: results.length,
+      averageScore: Math.round(scores.reduce((sum, score) => sum + score, 0) / results.length),
+      usableRate: Math.round((usableCount / results.length) * 100),
+      totalCost: roundMoney(totalCost),
+      averageSeconds: Math.round(
+        results.reduce((sum, review) => sum + review.generationSeconds, 0) / results.length,
+      ),
+      costPerUsableResult: usableCount > 0 ? roundMoney(totalCost / usableCount) : null,
+    };
+  });
+
+  if (summaries.length === 0) {
+    return {
+      summaries: [],
+      qualityWinner: null,
+      costWinner: null,
+      recommendedModel: null,
+      decision: '还没有可以比较的真实生成结果。',
+    };
+  }
+
+  const qualityWinner = [...summaries].sort(
+    (left, right) => right.averageScore - left.averageScore || right.usableRate - left.usableRate,
+  )[0];
+  const costCandidates = summaries.filter((summary) => summary.costPerUsableResult !== null);
+  const costWinner = costCandidates.length > 0
+    ? [...costCandidates].sort(
+        (left, right) =>
+          (left.costPerUsableResult ?? Infinity) - (right.costPerUsableResult ?? Infinity) ||
+          right.averageScore - left.averageScore,
+      )[0]
+    : null;
+  const usableCandidates = summaries.filter((summary) => summary.averageScore >= 80);
+  const recommended = usableCandidates.length > 0
+    ? [...usableCandidates].sort(
+        (left, right) =>
+          (left.costPerUsableResult ?? Infinity) - (right.costPerUsableResult ?? Infinity) ||
+          left.averageSeconds - right.averageSeconds ||
+          right.averageScore - left.averageScore,
+      )[0]
+    : qualityWinner;
+
+  return {
+    summaries: [...summaries].sort((left, right) => right.averageScore - left.averageScore),
+    qualityWinner: qualityWinner.model,
+    costWinner: costWinner?.model ?? null,
+    recommendedModel: recommended.model,
+    decision: usableCandidates.length > 0
+      ? `${recommended.model} 已达到 80 分可用线，并在可用结果成本与耗时之间表现更优。`
+      : `当前没有模型达到 80 分可用线，建议先用 ${qualityWinner.model} 继续优化 Prompt，再比较成本。`,
+  };
 }

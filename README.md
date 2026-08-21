@@ -15,7 +15,9 @@
 - 使用 D1 自动保存 Brief、当前方案与最近 20 个版本，刷新页面后可恢复
 - 将真实生成图片或视频上传到 R2，并按镜头记录模型、复盘维度和第二阶段评分
 - 将真实结果中的低分维度转成下一轮生成建议，并可一键写回对应镜头 Prompt
-- 复制 Prompt，并在评测结果为最新状态时导出 Markdown 制作单
+- 对同一镜头的不同模型做质量、可用率、成本和耗时 A/B 对比
+- 按即梦、可灵与 Runway 的工作流习惯重组每个镜头的 Prompt
+- 在评测结果为最新状态时导出 Markdown、CSV、JSON、SRT 与 TXT 制作包
 - 无模型密钥时使用可复现的离线导演引擎
 
 ## 技术栈
@@ -64,6 +66,9 @@ app/api/director/route.ts    Agent 接口与离线回退
 lib/director-agent.ts        ToolLoopAgent 配置
 lib/evaluate-storyboard.ts   确定性的动态规则评分引擎
 lib/fallback-director.ts     可复现的离线导演引擎
+lib/generation-review.ts     生成后评分、诊断与模型 A/B 实验
+lib/prompt-adapters.ts       多平台 Prompt 工作流适配
+lib/export-package.ts        制作包文件生成
 lib/storyboard.ts            输入、分镜与评测数据结构
 ```
 
