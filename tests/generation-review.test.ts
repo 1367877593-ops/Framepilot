@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildNextRunPrompt,
   calculateGenerationScore,
   defaultReviewMetrics,
+  generateReviewAdvice,
   GenerationReviewSchema,
 } from '../lib/generation-review';
+import { createFallbackPlan } from '../lib/fallback-director';
+import type { DirectorInput } from '../lib/storyboard';
+
+const input: DirectorInput = {
+  idea: '为一家新中式咖啡店制作清晨氛围短片，用一杯咖啡表达慢下来',
+  platform: '小红书',
+  duration: 20,
+  goal: '品牌展示',
+  audience: '22到30岁的都市女性',
+  style: '温暖治愈的新中式电影感',
+};
 
 test('图片和视频使用各自适用的复盘维度', () => {
   const imageMetrics = defaultReviewMetrics('image');
@@ -55,4 +68,72 @@ test('生成结果记录拒绝越界评分和过大素材', () => {
   };
 
   assert.equal(GenerationReviewSchema.safeParse(review).success, false);
+});
+
+test('低分维度会生成按优先级排序的下一轮建议', () => {
+  const shot = createFallbackPlan(input).shots[2];
+  const review = GenerationReviewSchema.parse({
+    id: '86e1a702-78dd-4c38-bc73-e75d81649cf0',
+    shotId: shot.id,
+    createdAt: '08/21 23:40',
+    model: '即梦 3.0',
+    notes: '',
+    asset: {
+      key: 'workspaces/demo/shots/shot-3/file.mp4',
+      fileName: 'file.mp4',
+      contentType: 'video/mp4',
+      size: 1024,
+      mediaType: 'video',
+    },
+    metrics: {
+      subjectConsistency: 4,
+      promptAlignment: 3,
+      detailQuality: 4,
+      actionCompletion: 1,
+      temporalStability: 2,
+    },
+  });
+
+  const advice = generateReviewAdvice(review, shot);
+  const prompt = buildNextRunPrompt(review, shot);
+
+  assert.deepEqual(advice.map((item) => item.metric), [
+    'actionCompletion',
+    'temporalStability',
+    'promptAlignment',
+  ]);
+  assert.equal(advice[0].priority, '高');
+  assert.match(prompt, /下一轮约束/);
+  assert.match(prompt, /只执行一个核心动作/);
+  assert.ok(prompt.startsWith(shot.videoPrompt));
+});
+
+test('全部高分时建议保持策略并进行单变量测试', () => {
+  const shot = createFallbackPlan(input).shots[0];
+  const review = GenerationReviewSchema.parse({
+    id: '86e1a702-78dd-4c38-bc73-e75d81649cf0',
+    shotId: shot.id,
+    createdAt: '08/21 23:40',
+    model: '即梦 3.0',
+    notes: '',
+    asset: {
+      key: 'workspaces/demo/shots/shot-1/file.png',
+      fileName: 'file.png',
+      contentType: 'image/png',
+      size: 1024,
+      mediaType: 'image',
+    },
+    metrics: {
+      subjectConsistency: 5,
+      promptAlignment: 4,
+      detailQuality: 4,
+      actionCompletion: null,
+      temporalStability: null,
+    },
+  });
+
+  const advice = generateReviewAdvice(review, shot);
+  assert.equal(advice.length, 1);
+  assert.equal(advice[0].metric, 'general');
+  assert.match(advice[0].action, /单变量测试/);
 });
