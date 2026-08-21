@@ -1,15 +1,38 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
+import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
-type ViewTab = 'overview' | 'shots' | 'evaluation';
+type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history';
+type EditableShotField =
+  | 'duration'
+  | 'visual'
+  | 'camera'
+  | 'action'
+  | 'transition'
+  | 'voiceover'
+  | 'imagePrompt'
+  | 'videoPrompt'
+  | 'negativePrompt';
+type EvaluationChange = {
+  before: number;
+  after: number;
+  editedShots: number;
+};
 type DirectorResponse = {
   plan?: StoryboardPlan;
   mode?: 'offline' | 'ai';
   note?: string;
   error?: string;
 };
+type WorkspaceResponse = {
+  payload?: WorkspacePayload;
+  error?: string;
+};
+
+const workspaceIdStorageKey = 'framepilot-workspace-id';
 
 const initialInput: DirectorInput = {
   idea: '为一家新中式咖啡店制作一条 20 秒的小红书短片，希望安静、治愈、有电影感。',
@@ -24,7 +47,50 @@ const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'overview', label: '创意概要', step: '01' },
   { id: 'shots', label: '分镜与 Prompt', step: '02' },
   { id: 'evaluation', label: '生成前评测', step: '03' },
+  { id: 'history', label: '版本记录', step: '04' },
 ];
+
+const editableShotFields: EditableShotField[] = [
+  'duration',
+  'visual',
+  'camera',
+  'action',
+  'transition',
+  'voiceover',
+  'imagePrompt',
+  'videoPrompt',
+  'negativePrompt',
+];
+
+function createPlanVersion(
+  plan: StoryboardPlan,
+  number: number,
+  trigger: PlanVersion['trigger'],
+  editedShots = 0,
+): PlanVersion {
+  return {
+    id: `version-${Date.now()}-${number}`,
+    number,
+    createdAt: new Intl.DateTimeFormat('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date()),
+    trigger,
+    editedShots,
+    plan: structuredClone(plan),
+  };
+}
+
+function changedShotCount(before: StoryboardPlan, after: StoryboardPlan) {
+  const beforeShots = new Map(before.shots.map((shot) => [shot.id, shot]));
+  return after.shots.filter((shot) => {
+    const previous = beforeShots.get(shot.id);
+    if (!previous) return true;
+    return editableShotFields.some((field) => previous[field] !== shot[field]);
+  }).length;
+}
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return <span className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.08em] text-black/45">{children}</span>;
@@ -160,13 +226,15 @@ function ShotCard({
   onSelect,
   onChange,
   onCopy,
+  evaluationStale,
 }: {
   shot: Shot;
   index: number;
   selected: boolean;
   onSelect: () => void;
-  onChange: (field: keyof Shot, value: string) => void;
+  onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
+  evaluationStale: boolean;
 }) {
   return (
     <article className={`overflow-hidden rounded-[22px] border bg-white transition ${selected ? 'border-[#1f4f45]/50 shadow-[0_14px_34px_rgba(31,79,69,.1)]' : 'border-black/8'}`}>
@@ -175,9 +243,9 @@ function ShotCard({
           <div><span className="text-3xl font-semibold tracking-[-0.07em] text-[#1f4f45]/75">{String(index + 1).padStart(2, '0')}</span><p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-black/35">{shot.framing}</p></div>
         </div>
         <div className="p-4 md:p-5">
-          <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{shot.title}</h3><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{shot.duration} 秒</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${shot.riskLevel === '中' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{shot.riskLevel}风险</span></div>
+          <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{shot.title}</h3><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{shot.duration} 秒</span>{evaluationStale ? <span className="rounded-full bg-[#fff0e7] px-2.5 py-1 text-[10px] text-[#a44d28]">待重新评测</span> : <span className={`rounded-full px-2.5 py-1 text-[10px] ${shot.riskLevel === '高' ? 'bg-[#f8dddd] text-[#8c2929]' : shot.riskLevel === '中' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{shot.riskLevel}风险</span>}</div>
           <p className="mt-2 text-sm leading-6 text-black/55">{shot.visual}</p>
-          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-black/38"><span>{shot.camera}</span><span>{shot.generationMethod}</span><span>可执行性 {shot.score}</span></div>
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-black/38"><span>{shot.camera}</span><span>{shot.generationMethod}</span><span>{evaluationStale ? '可执行性待更新' : `可执行性 ${shot.score}`}</span></div>
         </div>
         <div className="grid place-items-center px-5 text-black/30">{selected ? '−' : '+'}</div>
       </button>
@@ -188,24 +256,50 @@ function ShotCard({
             <label><FieldLabel>画面描述 · 可编辑</FieldLabel><textarea value={shot.visual} onChange={(event) => onChange('visual', event.target.value)} className="min-h-24 w-full resize-y rounded-xl border border-black/10 bg-white p-3 text-sm leading-6 outline-none focus:border-[#1f4f45]/50" /></label>
             <label><FieldLabel>主体动作 · 可编辑</FieldLabel><textarea value={shot.action} onChange={(event) => onChange('action', event.target.value)} className="min-h-24 w-full resize-y rounded-xl border border-black/10 bg-white p-3 text-sm leading-6 outline-none focus:border-[#1f4f45]/50" /></label>
           </div>
+          <div className="mt-4 grid gap-4 md:grid-cols-[110px_minmax(0,1fr)_minmax(0,1fr)]">
+            <label><FieldLabel>时长 · 秒</FieldLabel><input type="number" min="1" max="8" step="0.5" value={shot.duration} onChange={(event) => onChange('duration', Number(event.target.value))} className="w-full rounded-xl border border-black/10 bg-white px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
+            <label><FieldLabel>运镜 · 可编辑</FieldLabel><input value={shot.camera} onChange={(event) => onChange('camera', event.target.value)} className="w-full rounded-xl border border-black/10 bg-white px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
+            <label><FieldLabel>转场 · 可编辑</FieldLabel><input value={shot.transition} onChange={(event) => onChange('transition', event.target.value)} className="w-full rounded-xl border border-black/10 bg-white px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
+          </div>
+          <label className="mt-4 block"><FieldLabel>旁白 · 可编辑</FieldLabel><textarea value={shot.voiceover} onChange={(event) => onChange('voiceover', event.target.value)} className="min-h-20 w-full resize-y rounded-xl border border-black/10 bg-white p-3 text-sm leading-6 outline-none focus:border-[#1f4f45]/50" /></label>
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
             <div className="rounded-2xl border border-black/8 bg-white p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#1f4f45]">图片 Prompt</p><button onClick={() => onCopy(shot.imagePrompt, '图片 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.imagePrompt} onChange={(event) => onChange('imagePrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
             <div className="rounded-2xl border border-[#c4663d]/15 bg-[#fffaf6] p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#c4663d]">视频 Prompt</p><button onClick={() => onCopy(shot.videoPrompt, '视频 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.videoPrompt} onChange={(event) => onChange('videoPrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
           </div>
-          <div className="mt-4 rounded-xl border border-black/7 bg-white px-4 py-3 text-xs leading-5 text-black/45"><strong className="mr-2 text-black/60">负面约束</strong>{shot.negativePrompt}</div>
-          {shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
+          <label className="mt-4 block rounded-xl border border-black/7 bg-white px-4 py-3"><FieldLabel>负面约束 · 可编辑</FieldLabel><textarea value={shot.negativePrompt} onChange={(event) => onChange('negativePrompt', event.target.value)} className="min-h-16 w-full resize-y bg-transparent text-xs leading-5 text-black/50 outline-none" /></label>
+          {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
         </div>
       )}
     </article>
   );
 }
 
-function Evaluation({ plan }: { plan: StoryboardPlan }) {
+function Evaluation({
+  plan,
+  evaluationStale,
+  onReevaluate,
+  lastChange,
+}: {
+  plan: StoryboardPlan;
+  evaluationStale: boolean;
+  onReevaluate: () => void;
+  lastChange: EvaluationChange | null;
+}) {
+  const failedChecks = plan.evaluation.hardChecks.filter((check) => !check.passed).length;
+  const reviewTitle =
+    plan.evaluation.totalScore >= 90 && failedChecks === 0
+      ? '方案已通过生成前评测'
+      : plan.evaluation.totalScore >= 75 && failedChecks <= 1
+        ? '方案基本可执行，仍有风险待处理'
+        : '建议修改方案后再进入生成';
+
   return (
     <div className="space-y-6 p-5 md:p-8">
+      {evaluationStale && <section role="status" className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#c4663d]/20 bg-[#fff0e7] px-5 py-4"><div><p className="text-sm font-semibold text-[#8f4528]">方案内容已修改，当前分数是上一次评测结果</p><p className="mt-1 text-xs leading-5 text-[#8f4528]/70">重新运行规则引擎后，分数、硬规则和风险建议才会反映最新内容。</p></div><button onClick={onReevaluate} className="rounded-xl bg-[#c4663d] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#a95131]">重新评测</button></section>}
+      {!evaluationStale && lastChange && <section role="status" className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#1f4f45]/15 bg-[#edf3ef] px-5 py-4"><div><p className="text-sm font-semibold text-[#1f4f45]">本轮重新评测完成</p><p className="mt-1 text-xs text-[#1f4f45]/65">已检查 {lastChange.editedShots} 个修改过的镜头，所有结果均基于最新内容。</p></div><div className="flex items-baseline gap-2 text-[#1f4f45]"><span className="text-sm text-[#1f4f45]/45">{lastChange.before}</span><span aria-hidden="true">→</span><strong className="text-2xl">{lastChange.after}</strong><span className="rounded-full bg-white/70 px-2 py-1 text-[10px] font-semibold">{lastChange.after === lastChange.before ? '持平' : `${lastChange.after > lastChange.before ? '+' : ''}${lastChange.after - lastChange.before}`}</span></div></section>}
       <section className="grid gap-6 rounded-[22px] bg-[#22211f] p-6 text-white md:grid-cols-[auto_1fr] md:items-center md:p-8">
         <ScoreRing score={plan.evaluation.totalScore} />
-        <div><p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#dda07c]">Pre-generation review</p><h2 className="mt-2 text-2xl font-semibold">方案已通过生成前评测</h2><p className="mt-3 max-w-2xl text-sm leading-6 text-white/50">{plan.evaluation.verdict}</p></div>
+        <div><p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#dda07c]">Dynamic rule review</p><h2 className="mt-2 text-2xl font-semibold">{reviewTitle}</h2><p className="mt-3 max-w-2xl text-sm leading-6 text-white/50">{plan.evaluation.verdict}</p><p className="mt-3 text-[11px] text-white/35">分数由当前 {plan.shots.length} 个镜头与 {plan.evaluation.hardChecks.length} 项硬规则确定性计算，不采用模型自评分。</p></div>
       </section>
 
       <section className="grid gap-6 rounded-[22px] border border-black/8 bg-white p-5 md:grid-cols-2 md:p-6">
@@ -220,9 +314,61 @@ function Evaluation({ plan }: { plan: StoryboardPlan }) {
   );
 }
 
+function VersionHistory({
+  versions,
+  activeVersionId,
+  onRestore,
+}: {
+  versions: PlanVersion[];
+  activeVersionId: string | null;
+  onRestore: (version: PlanVersion) => void;
+}) {
+  const latest = versions[versions.length - 1];
+  const previous = versions[versions.length - 2];
+  const scoreDifference = latest && previous
+    ? latest.plan.evaluation.totalScore - previous.plan.evaluation.totalScore
+    : 0;
+  const changedShots = latest && previous ? changedShotCount(previous.plan, latest.plan) : 0;
+
+  return (
+    <div className="space-y-6 p-5 md:p-8">
+      <section className="rounded-[22px] bg-[#22211f] p-6 text-white md:p-8">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#dda07c]">Iteration history</p>
+        <div className="mt-3 flex flex-wrap items-end justify-between gap-5">
+          <div><h2 className="text-2xl font-semibold">把每轮修改变成可对比的证据</h2><p className="mt-3 max-w-2xl text-sm leading-6 text-white/50">初始生成和每次重新评测都会保存一个版本，可以回看评分变化并恢复任意已评测方案。</p></div>
+          <span className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-xs text-white/55">当前会话 · {versions.length} 个版本</span>
+        </div>
+      </section>
+
+      {previous && latest && <section className="grid gap-4 rounded-[22px] border border-[#1f4f45]/12 bg-[#edf3ef] p-5 md:grid-cols-[1fr_auto] md:items-center md:p-6"><div><p className="text-xs font-semibold text-[#1f4f45]">最近一次迭代</p><h3 className="mt-2 text-lg font-semibold">V{previous.number} → V{latest.number}，修改 {changedShots} 个镜头</h3><p className="mt-2 text-xs leading-5 text-black/45">最新版本通过 {latest.plan.evaluation.hardChecks.filter((check) => check.passed).length}/{latest.plan.evaluation.hardChecks.length} 项硬规则，保留 {latest.plan.evaluation.risks.length} 项生成前风险。</p></div><div className="flex items-baseline gap-2 text-[#1f4f45]"><span className="text-sm text-black/35">{previous.plan.evaluation.totalScore}</span><span aria-hidden="true">→</span><strong className="text-3xl">{latest.plan.evaluation.totalScore}</strong><span className="rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-semibold">{scoreDifference === 0 ? '持平' : `${scoreDifference > 0 ? '+' : ''}${scoreDifference}`}</span></div></section>}
+
+      <section className="rounded-[22px] border border-black/8 bg-white p-5 md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1f4f45]">Version timeline</p><h3 className="mt-1 text-lg font-semibold">方案版本</h3></div><span className="text-[11px] text-black/38">恢复版本不会删除后续记录</span></div>
+        <div className="mt-5 space-y-3">
+          {[...versions].reverse().map((version) => {
+            const hardPassed = version.plan.evaluation.hardChecks.filter((check) => check.passed).length;
+            const active = activeVersionId === version.id;
+            return <article key={version.id} className={`grid gap-4 rounded-2xl border p-4 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-center ${active ? 'border-[#1f4f45]/35 bg-[#f5faf7]' : 'border-black/7 bg-[#faf9f6]'}`}><div className="grid h-12 w-12 place-items-center rounded-xl bg-[#1f4f45] text-sm font-semibold text-white">V{version.number}</div><div><div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-semibold">{version.trigger === 'initial' ? '初始导演方案' : `重新评测 · 修改 ${version.editedShots} 个镜头`}</h4>{active && <span className="rounded-full bg-[#dfece5] px-2 py-1 text-[10px] text-[#1f4f45]">当前版本</span>}</div><p className="mt-1.5 text-xs text-black/40">{version.createdAt} · {version.plan.shots.length} 个镜头 · 硬规则 {hardPassed}/{version.plan.evaluation.hardChecks.length} · 风险 {version.plan.evaluation.risks.length} 项</p></div><div className="flex items-center justify-between gap-4 md:justify-end"><strong className="text-xl text-[#1f4f45]">{version.plan.evaluation.totalScore}<span className="ml-1 text-[10px] font-normal text-black/35">分</span></strong><button onClick={() => onRestore(version)} disabled={active} className="rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-semibold text-black/55 transition hover:border-[#1f4f45]/30 hover:text-[#1f4f45] disabled:cursor-default disabled:opacity-40">{active ? '使用中' : '恢复此版本'}</button></div></article>;
+          })}
+        </div>
+      </section>
+
+      <p className="text-center text-[11px] text-black/35">最多保留最近 {MAX_WORKSPACE_VERSIONS} 个版本，并自动保存到当前设备对应的持久工作区。</p>
+    </div>
+  );
+}
+
 export default function Home() {
   const [form, setForm] = useState<DirectorInput>(initialInput);
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
+  const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
+  const [dirtyShotIds, setDirtyShotIds] = useState<string[]>([]);
+  const [lastEvaluationChange, setLastEvaluationChange] = useState<EvaluationChange | null>(null);
+  const [versions, setVersions] = useState<PlanVersion[]>([]);
+  const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [tab, setTab] = useState<ViewTab>('overview');
   const [selectedShot, setSelectedShot] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -232,22 +378,120 @@ export default function Home() {
   const [toast, setToast] = useState('');
 
   const totalDuration = useMemo(() => plan?.shots.reduce((sum, shot) => sum + shot.duration, 0) ?? 0, [plan]);
+  const evaluationStale = dirtyShotIds.length > 0;
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const restoreWorkspace = async () => {
+      let id = window.localStorage.getItem(workspaceIdStorageKey);
+      if (!id) {
+        id = window.crypto.randomUUID();
+        window.localStorage.setItem(workspaceIdStorageKey, id);
+      }
+      setWorkspaceId(id);
+
+      try {
+        const response = await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, {
+          signal: controller.signal,
+        });
+        if (response.status === 404) {
+          setSaveStatus('saved');
+          return;
+        }
+        const data = (await response.json()) as WorkspaceResponse;
+        if (!response.ok || !data.payload) throw new Error(data.error ?? '工作区恢复失败。');
+
+        const restored = data.payload;
+        setForm(restored.form);
+        setPlan(restored.plan);
+        setEvaluationInput(restored.evaluationInput);
+        setVersions(restored.versions);
+        setActiveVersionId(restored.activeVersionId);
+        setMode(restored.mode);
+        setNote(restored.note);
+        setSelectedShot(restored.plan?.shots[0]?.id ?? null);
+        setTab('overview');
+        setSaveStatus('saved');
+        if (restored.plan) {
+          setToast(`已恢复 ${restored.versions.length} 个方案版本`);
+          window.setTimeout(() => setToast(''), 2200);
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted) {
+          console.error('Workspace restore failed.', caught);
+          setSaveStatus('error');
+        }
+      } finally {
+        if (!controller.signal.aborted) setWorkspaceReady(true);
+      }
+    };
+
+    void restoreWorkspace();
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceReady || !workspaceId) return;
+    const controller = new AbortController();
+    const payload: WorkspacePayload = {
+      schemaVersion: 1,
+      form,
+      plan,
+      evaluationInput,
+      versions,
+      activeVersionId,
+      mode,
+      note,
+    };
+
+    const timer = window.setTimeout(async () => {
+      setSaveStatus('saving');
+      try {
+        const response = await fetch('/api/workspace', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: workspaceId, payload }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('工作区保存失败。');
+        setSaveStatus('saved');
+      } catch (caught) {
+        if (!controller.signal.aborted) {
+          console.error('Workspace save failed.', caught);
+          setSaveStatus('error');
+        }
+      }
+    }, 500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeVersionId, evaluationInput, form, mode, note, plan, versions, workspaceId, workspaceReady]);
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
   const generate = async () => {
+    const requestInput = { ...form };
     setLoading(true);
     setError('');
     setTab('overview');
     const started = Date.now();
     try {
-      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestInput) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
       if (!data.plan || !data.mode) throw new Error('Agent 返回了不完整的分镜方案。');
       const remaining = Math.max(0, 900 - (Date.now() - started));
       await new Promise((resolve) => setTimeout(resolve, remaining));
       setPlan(data.plan);
+      setEvaluationInput(requestInput);
+      setDirtyShotIds([]);
+      setLastEvaluationChange(null);
+      const initialVersion = createPlanVersion(data.plan, 1, 'initial');
+      setVersions([initialVersion]);
+      setActiveVersionId(initialVersion.id);
       setMode(data.mode);
       setNote(data.note ?? '');
       setSelectedShot(data.plan.shots[0]?.id ?? null);
@@ -258,8 +502,46 @@ export default function Home() {
     }
   };
 
-  const updateShot = (id: string, field: keyof Shot, value: string) => {
+  const updateShot = (id: string, field: EditableShotField, value: string | number) => {
     setPlan((current) => current ? { ...current, shots: current.shots.map((shot) => shot.id === id ? { ...shot, [field]: value } : shot) } : current);
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+  };
+
+  const reevaluate = () => {
+    if (!plan || !evaluationStale) {
+      setTab('evaluation');
+      return;
+    }
+    const previousScore = plan.evaluation.totalScore;
+    const editedShots = dirtyShotIds.length;
+    const evaluatedPlan = applyDynamicEvaluation(evaluationInput, plan);
+    const nextNumber = (versions[versions.length - 1]?.number ?? 0) + 1;
+    const nextVersion = createPlanVersion(evaluatedPlan, nextNumber, 'reevaluation', editedShots);
+    setPlan(evaluatedPlan);
+    setDirtyShotIds([]);
+    setLastEvaluationChange({
+      before: previousScore,
+      after: evaluatedPlan.evaluation.totalScore,
+      editedShots,
+    });
+    setVersions((current) => [...current, nextVersion].slice(-MAX_WORKSPACE_VERSIONS));
+    setActiveVersionId(nextVersion.id);
+    setTab('evaluation');
+    const difference = evaluatedPlan.evaluation.totalScore - previousScore;
+    const changeText = difference === 0 ? '分数保持不变' : `分数${difference > 0 ? '提升' : '下降'} ${Math.abs(difference)} 分`;
+    setToast(`重新评测完成，${changeText}`);
+    window.setTimeout(() => setToast(''), 2200);
+  };
+
+  const restoreVersion = (version: PlanVersion) => {
+    setPlan(structuredClone(version.plan));
+    setDirtyShotIds([]);
+    setLastEvaluationChange(null);
+    setActiveVersionId(version.id);
+    setTab('overview');
+    setToast(`已恢复 V${version.number}，后续版本仍然保留`);
+    window.setTimeout(() => setToast(''), 2200);
   };
 
   const copyText = async (value: string, label: string) => {
@@ -285,8 +567,8 @@ export default function Home() {
       <header className="sticky top-0 z-30 border-b border-black/8 bg-[#f5f4ef]/92 px-5 py-3 backdrop-blur-xl md:px-8">
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
           <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
-          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
-          <button onClick={exportPlan} disabled={!plan} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作单</button>
+          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : '工作区已保存'}</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
+          <button onClick={exportPlan} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作单</button>
         </div>
       </header>
 
@@ -301,7 +583,7 @@ export default function Home() {
           <label className="mt-4 block"><FieldLabel>目标观众</FieldLabel><input value={form.audience} onChange={(event) => updateForm('audience', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label className="mt-4 block"><FieldLabel>视觉风格</FieldLabel><input value={form.style} onChange={(event) => updateForm('style', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-3 py-2.5 text-xs leading-5 text-[#8f4528]">{error}</p>}
-          <button onClick={generate} disabled={loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
+          <button onClick={generate} disabled={!workspaceReady || loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{!workspaceReady ? '正在恢复工作区…' : loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
           <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '镜头拆解'], ['3', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
           {note && <p className="mt-4 border-t border-black/7 pt-4 text-[11px] leading-5 text-black/38">{note}</p>}
         </aside>
@@ -310,13 +592,14 @@ export default function Home() {
           {loading ? <LoadingCanvas /> : !plan ? <EmptyCanvas /> : (
             <>
               <div className="bg-[#22211f] px-4 pt-5 text-white md:px-7 md:pt-6">
-                <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#dda07c]">Director canvas</p><h2 className="mt-1 text-xl font-semibold">{plan.title}</h2></div><div className="flex gap-3 pb-1 text-[11px] text-white/40"><span>{plan.shots.length} 镜头</span><span>{totalDuration} 秒</span><span>{plan.evaluation.totalScore} 分</span></div></div>
+                <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#dda07c]">Director canvas</p><h2 className="mt-1 text-xl font-semibold">{plan.title}</h2></div><div className="flex gap-3 pb-1 text-[11px] text-white/40"><span>{plan.shots.length} 镜头</span><span>{totalDuration} 秒</span><span>{evaluationStale ? '评分待更新' : `${plan.evaluation.totalScore} 分`}</span></div></div>
                 <nav className="mt-6 flex gap-1 overflow-x-auto" aria-label="方案视图">{tabs.map((item) => <button key={item.id} onClick={() => setTab(item.id)} className={`whitespace-nowrap border-b-2 px-3 py-3 text-xs transition md:px-4 ${tab === item.id ? 'border-[#dda07c] text-white' : 'border-transparent text-white/40 hover:text-white/70'}`}><span className="mr-2 text-[10px]">{item.step}</span>{item.label}</button>)}</nav>
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} onNext={() => setTab('shots')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/40">所有修改仅保存在当前页面</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} />)}<div className="flex justify-end pt-3"><button onClick={() => setTab('evaluation')} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">查看生成前评测 →</button></div></div>}
-                {tab === 'evaluation' && <Evaluation plan={plan} />}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} />}
+                {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
               </div>
             </>
           )}

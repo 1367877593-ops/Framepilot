@@ -1,2 +1,7 @@
-// Add Drizzle tables here when the site needs a database.
-export {};
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+export const workspaces = sqliteTable('workspaces', {
+  id: text('id').primaryKey(),
+  payload: text('payload').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});

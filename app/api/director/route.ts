@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { directorAgent } from '../../../lib/director-agent';
+import { applyDynamicEvaluation } from '../../../lib/evaluate-storyboard';
 import { createFallbackPlan } from '../../../lib/fallback-director';
 import { DirectorInputSchema } from '../../../lib/storyboard';
 
@@ -24,7 +25,10 @@ export async function POST(request: Request) {
     const result = await directorAgent.generate({
       prompt: `请为以下 Brief 生成完整短视频方案：\n${JSON.stringify(parsed.data, null, 2)}`,
     });
-    return NextResponse.json({ plan: result.output, mode: 'ai' });
+    return NextResponse.json({
+      plan: applyDynamicEvaluation(parsed.data, result.output),
+      mode: 'ai',
+    });
   } catch (error) {
     console.error('Director agent failed, using fallback.', error);
     return NextResponse.json({
@@ -34,4 +38,3 @@ export async function POST(request: Request) {
     });
   }
 }
-

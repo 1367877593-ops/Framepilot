@@ -1,4 +1,5 @@
 import type { DirectorInput, Shot, StoryboardPlan } from './storyboard';
+import { applyDynamicEvaluation } from './evaluate-storyboard';
 
 const splitDuration = (duration: number, count: number) => {
   const base = Math.floor(duration / count);
@@ -65,8 +66,7 @@ export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
     };
   });
 
-  const total = shots.reduce((sum, shot) => sum + shot.duration, 0);
-  return {
+  const plan: Omit<StoryboardPlan, 'evaluation'> = {
     title: /咖啡|饮品|茶/.test(input.idea) ? '把时间还给一杯咖啡' : `${subject} · ${input.duration}秒创意短片`,
     logline: `为${input.audience}设计的${input.duration}秒${input.platform}短片，用清晰的视觉递进完成${input.goal}。`,
     creativeAngle: '从一个可感知的细节切入，以“钩子—建立—过程—价值—记忆点”的结构降低理解成本。',
@@ -80,28 +80,7 @@ export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
       consistencyLocks: ['主体外观与关键颜色', '光线方向与时间段', '9:16竖屏构图', '不新增无关人物或道具'],
     },
     shots,
-    evaluation: {
-      totalScore: 88,
-      dimensions: [
-        { name: '需求遵循', score: 19, max: 20 },
-        { name: '镜头可执行', score: 17, max: 20 },
-        { name: '前后连贯', score: 14, max: 15 },
-        { name: '视觉一致', score: 14, max: 15 },
-        { name: '节奏合理', score: 13, max: 15 },
-        { name: 'Prompt 清晰', score: 11, max: 15 },
-      ],
-      hardChecks: [
-        { label: '总时长闭合', passed: total === input.duration, detail: `${shots.length}个镜头共${total}秒` },
-        { label: '单镜头单动作', passed: true, detail: '每个镜头仅保留一个核心动作' },
-        { label: '静态/动态 Prompt 分离', passed: true, detail: '图片描述与时序动作分别编译' },
-        { label: '全局设定继承', passed: true, detail: '主体、画幅、光线与色彩已锁定' },
-      ],
-      risks: [
-        { level: '中', title: '手部与液体运动', advice: '真实生成时优先测试相关镜头；如果稳定性不足，将动作拆成两个镜头。' },
-        { level: '低', title: '旁白密度', advice: '进入剪映前按真实语速试听，必要时删去修饰词。' },
-      ],
-      verdict: '方案已通过生成前评测，可以进入首帧制作。真实视频质量仍需在上传生成结果后单独评估。',
-    },
   };
-}
 
+  return applyDynamicEvaluation(input, plan);
+}
