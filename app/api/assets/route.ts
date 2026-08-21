@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:workers';
 import { NextResponse } from 'next/server';
+import { getCloudflareEnv } from '../../../lib/cloudflare-env';
 import { UploadedAssetSchema } from '../../../lib/generation-review';
 import { WorkspaceIdSchema } from '../../../lib/workspace';
 
@@ -14,6 +14,12 @@ const supportedTypes = new Map([
 ]);
 
 export async function POST(request: Request) {
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: 'Vercel 演示版尚未配置对象存储，真实素材上传暂不可用。' },
+      { status: 503 },
+    );
+  }
   const formData = await request.formData();
   const file = formData.get('file');
   const workspaceId = WorkspaceIdSchema.safeParse(formData.get('workspaceId'));
@@ -31,6 +37,7 @@ export async function POST(request: Request) {
   }
 
   const key = `workspaces/${workspaceId.data}/shots/${encodeURIComponent(shotId)}/${crypto.randomUUID()}.${fileType.extension}`;
+  const env = await getCloudflareEnv();
   await env.FILES.put(key, file.stream(), {
     httpMetadata: { contentType: file.type },
     customMetadata: {
@@ -51,6 +58,12 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: 'Vercel 演示版尚未配置对象存储。' },
+      { status: 503 },
+    );
+  }
   const url = new URL(request.url);
   const workspaceId = WorkspaceIdSchema.safeParse(url.searchParams.get('workspaceId'));
   const key = url.searchParams.get('key');
@@ -58,6 +71,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: '素材地址无效。' }, { status: 400 });
   }
 
+  const env = await getCloudflareEnv();
   const object = await env.FILES.get(key);
   if (!object) return NextResponse.json({ error: '素材不存在。' }, { status: 404 });
 

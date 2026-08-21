@@ -45,6 +45,7 @@ export function GenerationReviewPanel({
   onAdd,
   onUpdate,
   onApplyPrompt,
+  uploadsEnabled = true,
 }: {
   plan: StoryboardPlan;
   workspaceId: string | null;
@@ -52,6 +53,7 @@ export function GenerationReviewPanel({
   onAdd: (review: GenerationReview) => void;
   onUpdate: (id: string, patch: ReviewPatch) => void;
   onApplyPrompt: (shotId: string, field: PromptField, prompt: string) => void;
+  uploadsEnabled?: boolean;
 }) {
   const [selectedShotId, setSelectedShotId] = useState(plan.shots[0]?.id ?? '');
   const [model, setModel] = useState('即梦');
@@ -145,10 +147,11 @@ export function GenerationReviewPanel({
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">生成工具 / 模型</span><input value={model} onChange={(event) => setModel(event.target.value)} placeholder="例如：即梦 3.0" className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">单次成本 · 元</span><input type="number" min="0" max="10000" step="0.1" value={cost} onChange={(event) => setCost(Number(event.target.value))} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">生成耗时 · 秒</span><input type="number" min="0" max="86400" step="1" value={generationSeconds} onChange={(event) => setGenerationSeconds(Number(event.target.value))} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
-          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">图片或视频 · 最大 50MB</span><input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
+          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">图片或视频 · 最大 50MB</span><input ref={fileInputRef} type="file" disabled={!uploadsEnabled} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45 file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
         </div>
+        {!uploadsEnabled && <p className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前 Vercel 演示版未配置对象存储，因此保留复盘方法与 A/B 实验界面，但暂不接受真实素材上传。</p>}
         {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs text-[#8f4528]">{error}</p>}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">支持 JPG、PNG、WebP、MP4、WebM、MOV；素材保存在 R2，复盘数据保存在工作区。</p><button onClick={upload} disabled={!workspaceId || !file || !selectedShotId || !model.trim() || uploading} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '上传并开始复盘'}</button></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">支持 JPG、PNG、WebP、MP4、WebM、MOV；完整版本将素材保存到对象存储。</p><button onClick={upload} disabled={!uploadsEnabled || !workspaceId || !file || !selectedShotId || !model.trim() || uploading} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '上传并开始复盘'}</button></div>
       </section>
 
       <section className="rounded-[22px] border border-black/8 bg-white p-5 md:p-6">

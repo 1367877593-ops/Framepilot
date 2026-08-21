@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:workers';
 import { NextResponse } from 'next/server';
+import { getCloudflareEnv } from '../../../lib/cloudflare-env';
 import {
   WorkspaceIdSchema,
   WorkspacePayloadSchema,
@@ -9,13 +9,13 @@ import {
 let schemaPromise: Promise<void> | null = null;
 
 async function ensureWorkspaceTable() {
-  schemaPromise ??= env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS workspaces (
-      id TEXT PRIMARY KEY NOT NULL,
-      payload TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
-    )
-  `).run().then(() => undefined);
+  schemaPromise ??= getCloudflareEnv().then((env) => env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY NOT NULL,
+        payload TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `).run()).then(() => undefined);
 
   try {
     await schemaPromise;
@@ -31,7 +31,15 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: '工作区标识无效。' }, { status: 400 });
   }
 
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: '当前部署使用浏览器本地工作区。', storage: 'browser' },
+      { status: 501 },
+    );
+  }
+
   await ensureWorkspaceTable();
+  const env = await getCloudflareEnv();
   const row = await env.DB.prepare('SELECT payload, updated_at FROM workspaces WHERE id = ?')
     .bind(id.data)
     .first<{ payload: string; updated_at: number }>();
@@ -60,7 +68,16 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: '工作区数据不完整。' }, { status: 400 });
   }
 
+
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: '当前部署使用浏览器本地工作区。', storage: 'browser' },
+      { status: 501 },
+    );
+  }
+
   await ensureWorkspaceTable();
+  const env = await getCloudflareEnv();
   const updatedAt = Date.now();
   await env.DB.prepare(`
     INSERT INTO workspaces (id, payload, updated_at)

@@ -40,6 +40,7 @@ type WorkspaceResponse = {
 };
 
 const workspaceIdStorageKey = 'framepilot-workspace-id';
+const localWorkspaceStorageKey = (id: string) => `framepilot-workspace-${id}`;
 
 const initialInput: DirectorInput = {
   idea: '为一家新中式咖啡店制作一条 20 秒的小红书短片，希望安静、治愈、有电影感。',
@@ -382,6 +383,7 @@ export default function Home() {
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const [saveBackend, setSaveBackend] = useState<'cloud' | 'browser'>('cloud');
   const [generationReviews, setGenerationReviews] = useState<GenerationReview[]>([]);
   const [lastAgentRun, setLastAgentRun] = useState<AgentRun | null>(null);
   const [tab, setTab] = useState<ViewTab>('overview');
@@ -411,6 +413,27 @@ export default function Home() {
         const response = await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, {
           signal: controller.signal,
         });
+        if (response.status === 501) {
+          setSaveBackend('browser');
+          const localPayload = window.localStorage.getItem(localWorkspaceStorageKey(id));
+          if (!localPayload) {
+            setSaveStatus('saved');
+            return;
+          }
+          const restored = JSON.parse(localPayload) as WorkspacePayload;
+          setForm(restored.form);
+          setPlan(restored.plan);
+          setEvaluationInput(restored.evaluationInput);
+          setVersions(restored.versions);
+          setActiveVersionId(restored.activeVersionId);
+          setMode(restored.mode);
+          setNote(restored.note);
+          setGenerationReviews(restored.generationReviews ?? []);
+          setLastAgentRun(restored.lastAgentRun ?? null);
+          setSelectedShot(restored.plan?.shots[0]?.id ?? null);
+          setSaveStatus('saved');
+          return;
+        }
         if (response.status === 404) {
           setSaveStatus('saved');
           return;
@@ -474,6 +497,12 @@ export default function Home() {
           body: JSON.stringify({ id: workspaceId, payload }),
           signal: controller.signal,
         });
+        if (response.status === 501) {
+          window.localStorage.setItem(localWorkspaceStorageKey(workspaceId), JSON.stringify(payload));
+          setSaveBackend('browser');
+          setSaveStatus('saved');
+          return;
+        }
         if (!response.ok) throw new Error('工作区保存失败。');
         setSaveStatus('saved');
       } catch (caught) {
@@ -621,7 +650,7 @@ export default function Home() {
       <header className="sticky top-0 z-30 border-b border-black/8 bg-[#f5f4ef]/92 px-5 py-3 backdrop-blur-xl md:px-8">
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
           <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
-          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : '工作区已保存'}</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
+          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : saveBackend === 'browser' ? '浏览器本地保存' : '工作区已保存'}</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
           <div className="relative"><button onClick={() => setExportOpen((current) => !current)} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} aria-expanded={exportOpen} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作包 ▾</button>{exportOpen && <div className="absolute right-0 top-11 z-50 w-52 overflow-hidden rounded-2xl border border-black/10 bg-white p-2 shadow-2xl">{exportArtifacts.map((artifact) => <button key={artifact.id} onClick={() => exportPlan(artifact)} className="block w-full rounded-xl px-3 py-2.5 text-left text-xs text-black/60 transition hover:bg-[#edf3ef] hover:text-[#1f4f45]">{artifact.label}<span className="float-right text-[9px] uppercase text-black/30">.{artifact.extension}</span></button>)}</div>}</div>
         </div>
       </header>
@@ -654,7 +683,7 @@ export default function Home() {
                 {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
-                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} />}
+                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} uploadsEnabled={saveBackend === 'cloud'} />}
                 {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
               </div>
             </>
