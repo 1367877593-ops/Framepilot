@@ -39,7 +39,10 @@ test('工作区存档能够校验完整方案和版本', () => {
     note: '离线导演引擎',
   } as const;
 
-  assert.equal(WorkspacePayloadSchema.safeParse(payload).success, true);
+  const parsedPayload = WorkspacePayloadSchema.safeParse(payload);
+  assert.equal(parsedPayload.success, true);
+  assert.equal(parsedPayload.success && parsedPayload.data.schemaVersion, 2);
+  assert.deepEqual(parsedPayload.success && parsedPayload.data.generationReviews, []);
   assert.equal(
     WorkspaceSaveSchema.safeParse({ id: '86e1a702-78dd-4c38-bc73-e75d81649cf0', payload }).success,
     true,

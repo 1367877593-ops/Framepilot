@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { GenerationReviewPanel } from './components/generation-review-panel';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
+import type { GenerationReview } from '../lib/generation-review';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
-type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history';
+type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history' | 'results';
 type EditableShotField =
   | 'duration'
   | 'visual'
@@ -48,6 +50,7 @@ const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'shots', label: '分镜与 Prompt', step: '02' },
   { id: 'evaluation', label: '生成前评测', step: '03' },
   { id: 'history', label: '版本记录', step: '04' },
+  { id: 'results', label: '生成复盘', step: '05' },
 ];
 
 const editableShotFields: EditableShotField[] = [
@@ -279,11 +282,13 @@ function Evaluation({
   evaluationStale,
   onReevaluate,
   lastChange,
+  onOpenResults,
 }: {
   plan: StoryboardPlan;
   evaluationStale: boolean;
   onReevaluate: () => void;
   lastChange: EvaluationChange | null;
+  onOpenResults: () => void;
 }) {
   const failedChecks = plan.evaluation.hardChecks.filter((check) => !check.passed).length;
   const reviewTitle =
@@ -309,7 +314,7 @@ function Evaluation({
 
       <section className="rounded-[22px] border border-black/8 bg-white p-5 md:p-6"><div className="flex items-center justify-between"><div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#c4663d]">Risk notes</p><h3 className="mt-1 text-lg font-semibold">在花视频额度前，先处理这些风险</h3></div><span className="rounded-full bg-[#fff0e7] px-3 py-1.5 text-[11px] text-[#a44d28]">{plan.evaluation.risks.length} 项</span></div><div className="mt-5 grid gap-3 md:grid-cols-2">{plan.evaluation.risks.map((risk) => <article key={risk.title} className="rounded-2xl bg-[#faf9f6] p-4"><span className="text-[10px] font-semibold text-[#c4663d]">{risk.level}风险</span><h4 className="mt-2 text-sm font-semibold">{risk.title}</h4><p className="mt-2 text-xs leading-6 text-black/50">{risk.advice}</p></article>)}</div></section>
 
-      <div className="rounded-2xl border border-dashed border-black/15 bg-[#f5f4ef] p-5 text-center"><p className="text-sm font-semibold">生成后效果尚未评估</p><p className="mt-1 text-xs leading-5 text-black/45">真实视频上传后，才能继续判断主体稳定性、动作完成度、物理合理性与画面闪烁。</p></div>
+      <div className="rounded-2xl border border-dashed border-black/15 bg-[#f5f4ef] p-5 text-center"><p className="text-sm font-semibold">生成前评测已经完成，下一步用真实结果校准</p><p className="mt-1 text-xs leading-5 text-black/45">上传图片或视频后，继续判断主体一致性、Prompt 还原、动作完成度与画面闪烁。</p><button onClick={onOpenResults} className="mt-4 rounded-xl border border-black/10 bg-white px-4 py-2.5 text-xs font-semibold text-[#1f4f45]">进入生成结果复盘 →</button></div>
     </div>
   );
 }
@@ -369,6 +374,7 @@ export default function Home() {
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const [generationReviews, setGenerationReviews] = useState<GenerationReview[]>([]);
   const [tab, setTab] = useState<ViewTab>('overview');
   const [selectedShot, setSelectedShot] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -410,6 +416,7 @@ export default function Home() {
         setActiveVersionId(restored.activeVersionId);
         setMode(restored.mode);
         setNote(restored.note);
+        setGenerationReviews(restored.generationReviews);
         setSelectedShot(restored.plan?.shots[0]?.id ?? null);
         setTab('overview');
         setSaveStatus('saved');
@@ -435,7 +442,7 @@ export default function Home() {
     if (!workspaceReady || !workspaceId) return;
     const controller = new AbortController();
     const payload: WorkspacePayload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       form,
       plan,
       evaluationInput,
@@ -443,6 +450,7 @@ export default function Home() {
       activeVersionId,
       mode,
       note,
+      generationReviews,
     };
 
     const timer = window.setTimeout(async () => {
@@ -468,7 +476,7 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeVersionId, evaluationInput, form, mode, note, plan, versions, workspaceId, workspaceReady]);
+  }, [activeVersionId, evaluationInput, form, generationReviews, mode, note, plan, versions, workspaceId, workspaceReady]);
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -492,6 +500,7 @@ export default function Home() {
       const initialVersion = createPlanVersion(data.plan, 1, 'initial');
       setVersions([initialVersion]);
       setActiveVersionId(initialVersion.id);
+      setGenerationReviews([]);
       setMode(data.mode);
       setNote(data.note ?? '');
       setSelectedShot(data.plan.shots[0]?.id ?? null);
@@ -542,6 +551,21 @@ export default function Home() {
     setTab('overview');
     setToast(`已恢复 V${version.number}，后续版本仍然保留`);
     window.setTimeout(() => setToast(''), 2200);
+  };
+
+  const addGenerationReview = (review: GenerationReview) => {
+    setGenerationReviews((current) => [...current, review].slice(-50));
+    setToast('生成结果已上传，可以开始第二阶段复盘');
+    window.setTimeout(() => setToast(''), 2200);
+  };
+
+  const updateGenerationReview = (
+    id: string,
+    patch: Partial<Pick<GenerationReview, 'model' | 'notes' | 'metrics'>>,
+  ) => {
+    setGenerationReviews((current) =>
+      current.map((review) => review.id === id ? { ...review, ...patch } : review),
+    );
   };
 
   const copyText = async (value: string, label: string) => {
@@ -598,8 +622,9 @@ export default function Home() {
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} onNext={() => setTab('shots')} />}
                 {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
-                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} />}
+                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
+                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} />}
               </div>
             </>
           )}

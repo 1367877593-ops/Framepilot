@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GenerationReviewSchema } from './generation-review';
 import { DirectorInputSchema, StoryboardPlanSchema } from './storyboard';
 
 export const MAX_WORKSPACE_VERSIONS = 20;
@@ -13,7 +14,7 @@ export const PlanVersionSchema = z.object({
   plan: StoryboardPlanSchema,
 });
 
-export const WorkspacePayloadSchema = z.object({
+const WorkspacePayloadV1Schema = z.object({
   schemaVersion: z.literal(1),
   form: DirectorInputSchema,
   plan: StoryboardPlanSchema.nullable(),
@@ -23,6 +24,26 @@ export const WorkspacePayloadSchema = z.object({
   mode: z.enum(['offline', 'ai']).nullable(),
   note: z.string().max(500),
 });
+
+const WorkspacePayloadV2Schema = z.object({
+  schemaVersion: z.literal(2),
+  form: DirectorInputSchema,
+  plan: StoryboardPlanSchema.nullable(),
+  evaluationInput: DirectorInputSchema,
+  versions: z.array(PlanVersionSchema).max(MAX_WORKSPACE_VERSIONS),
+  activeVersionId: z.string().nullable(),
+  mode: z.enum(['offline', 'ai']).nullable(),
+  note: z.string().max(500),
+  generationReviews: z.array(GenerationReviewSchema).max(50),
+});
+
+export const WorkspacePayloadSchema = z
+  .union([WorkspacePayloadV2Schema, WorkspacePayloadV1Schema])
+  .transform((payload) =>
+    payload.schemaVersion === 1
+      ? { ...payload, schemaVersion: 2 as const, generationReviews: [] }
+      : payload,
+  );
 
 export const WorkspaceSaveSchema = z.object({
   id: WorkspaceIdSchema,
