@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentRunSchema } from './agent-run';
 import { GenerationReviewSchema } from './generation-review';
 import { DirectorInputSchema, StoryboardPlanSchema } from './storyboard';
 
@@ -35,13 +36,14 @@ const WorkspacePayloadV2Schema = z.object({
   mode: z.enum(['offline', 'ai']).nullable(),
   note: z.string().max(500),
   generationReviews: z.array(GenerationReviewSchema).max(50),
+  lastAgentRun: AgentRunSchema.nullable().default(null),
 });
 
 export const WorkspacePayloadSchema = z
   .union([WorkspacePayloadV2Schema, WorkspacePayloadV1Schema])
   .transform((payload) =>
     payload.schemaVersion === 1
-      ? { ...payload, schemaVersion: 2 as const, generationReviews: [] }
+      ? { ...payload, schemaVersion: 2 as const, generationReviews: [], lastAgentRun: null }
       : payload,
   );
 

@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { GenerationReviewPanel } from './components/generation-review-panel';
 import { PromptAdapterPanel } from './components/prompt-adapter-panel';
+import { AgentRunPanel } from './components/agent-run-panel';
+import type { AgentRun } from '../lib/agent-run';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
 import { buildExportArtifacts, sanitizeFilename, type ExportArtifact } from '../lib/export-package';
 import type { GenerationReview } from '../lib/generation-review';
@@ -30,6 +32,7 @@ type DirectorResponse = {
   mode?: 'offline' | 'ai';
   note?: string;
   error?: string;
+  agentRun?: AgentRun;
 };
 type WorkspaceResponse = {
   payload?: WorkspacePayload;
@@ -180,7 +183,7 @@ function EmptyCanvas() {
   );
 }
 
-function Overview({ plan, onNext }: { plan: StoryboardPlan; onNext: () => void }) {
+function Overview({ plan, run, onNext }: { plan: StoryboardPlan; run: AgentRun | null; onNext: () => void }) {
   return (
     <div className="space-y-6 p-5 md:p-8">
       <section className="grid gap-6 rounded-[22px] bg-[#f2eee5] p-5 md:grid-cols-[1fr_auto] md:p-7">
@@ -195,6 +198,8 @@ function Overview({ plan, onNext }: { plan: StoryboardPlan; onNext: () => void }
         </div>
         <ScoreRing score={plan.evaluation.totalScore} />
       </section>
+
+      {run && <AgentRunPanel run={run} />}
 
       <div className="grid gap-4 md:grid-cols-3">
         {[
@@ -378,6 +383,7 @@ export default function Home() {
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [generationReviews, setGenerationReviews] = useState<GenerationReview[]>([]);
+  const [lastAgentRun, setLastAgentRun] = useState<AgentRun | null>(null);
   const [tab, setTab] = useState<ViewTab>('overview');
   const [selectedShot, setSelectedShot] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -421,6 +427,7 @@ export default function Home() {
         setMode(restored.mode);
         setNote(restored.note);
         setGenerationReviews(restored.generationReviews);
+        setLastAgentRun(restored.lastAgentRun);
         setSelectedShot(restored.plan?.shots[0]?.id ?? null);
         setTab('overview');
         setSaveStatus('saved');
@@ -455,6 +462,7 @@ export default function Home() {
       mode,
       note,
       generationReviews,
+      lastAgentRun,
     };
 
     const timer = window.setTimeout(async () => {
@@ -480,7 +488,7 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeVersionId, evaluationInput, form, generationReviews, mode, note, plan, versions, workspaceId, workspaceReady]);
+  }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, mode, note, plan, versions, workspaceId, workspaceReady]);
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -494,7 +502,7 @@ export default function Home() {
       const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestInput) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
-      if (!data.plan || !data.mode) throw new Error('Agent 返回了不完整的分镜方案。');
+      if (!data.plan || !data.mode || !data.agentRun) throw new Error('Agent 返回了不完整的分镜方案。');
       const remaining = Math.max(0, 900 - (Date.now() - started));
       await new Promise((resolve) => setTimeout(resolve, remaining));
       setPlan(data.plan);
@@ -505,6 +513,7 @@ export default function Home() {
       setVersions([initialVersion]);
       setActiveVersionId(initialVersion.id);
       setGenerationReviews([]);
+      setLastAgentRun(data.agentRun);
       setMode(data.mode);
       setNote(data.note ?? '');
       setSelectedShot(data.plan.shots[0]?.id ?? null);
@@ -641,7 +650,7 @@ export default function Home() {
                 <nav className="mt-6 flex gap-1 overflow-x-auto" aria-label="方案视图">{tabs.map((item) => <button key={item.id} onClick={() => setTab(item.id)} className={`whitespace-nowrap border-b-2 px-3 py-3 text-xs transition md:px-4 ${tab === item.id ? 'border-[#dda07c] text-white' : 'border-transparent text-white/40 hover:text-white/70'}`}><span className="mr-2 text-[10px]">{item.step}</span>{item.label}</button>)}</nav>
               </div>
               <div className="bg-[#faf9f6]">
-                {tab === 'overview' && <Overview plan={plan} onNext={() => setTab('shots')} />}
+                {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
                 {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
