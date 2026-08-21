@@ -1,82 +1,211 @@
 # 镜策 FramePilot
 
-一个面向 AIGC 短视频创作者的分镜导演 Agent。它把模糊的创作 Brief 转化为可执行、可评测、可剪辑的短视频方案，并在消耗视频生成额度之前发现高风险镜头。
+[![Vercel](https://img.shields.io/badge/Vercel-Live-000000?logo=vercel)](https://framepilot-smoky.vercel.app)
+[![CI](https://github.com/1367877593-ops/Framepilot/actions/workflows/ci.yml/badge.svg?branch=codex%2Fframepilot-mvp)](https://github.com/1367877593-ops/Framepilot/actions/workflows/ci.yml)
+![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 
-## 当前能力
+面向 AIGC 短视频创作者的分镜导演 Agent：把模糊 Brief 转成可执行分镜、图片/视频 Prompt、生成前评测与真实结果复盘，在消耗视频额度前发现高风险镜头。
 
-- 结构化输入平台、时长、目标受众、创作目标与视觉风格
-- 生成创意切口、开场钩子、节奏结构与视觉一致性设定
-- 展示每次方案来自真实模型还是离线引擎，并记录路由、结构校验和独立评测阶段
-- 自动拆解 3—10 个镜头，并保证镜头总时长严格闭合
-- 为每个镜头分别生成图片 Prompt 与视频 Prompt
-- 检查单镜头动作复杂度、全局设定继承和 Prompt 冲突
-- 通过独立动态规则引擎，从需求遵循、可执行性、连贯性、视觉一致性与节奏等维度评分
-- 编辑分镜和 Prompt，标记待评测镜头并一键重新计算分数与风险
-- 保存初始方案与每次重新评测结果，支持版本对比和一键恢复
-- 使用 D1 自动保存 Brief、当前方案与最近 20 个版本，刷新页面后可恢复
-- 在 Vercel 演示环境自动切换为浏览器本地保存，避免伪装成云端持久化
-- 将真实生成图片或视频上传到 R2，并按镜头记录模型、复盘维度和第二阶段评分
-- 将真实结果中的低分维度转成下一轮生成建议，并可一键写回对应镜头 Prompt
-- 对同一镜头的不同模型做质量、可用率、成本和耗时 A/B 对比
-- 按即梦、可灵与 Runway 的工作流习惯重组每个镜头的 Prompt
-- 在评测结果为最新状态时导出 Markdown、CSV、JSON、SRT 与 TXT 制作包
-- 无模型密钥时使用可复现的离线导演引擎
+> **当前状态：** P0 产品闭环已经完成。没有模型密钥时可使用可复现的离线导演引擎；配置 AI Gateway 后切换为真实模型生成。Vercel 演示版使用浏览器本地保存，真实素材上传需要额外配置对象存储。
+
+## 在线体验
+
+- **产品 Demo：** [https://framepilot-smoky.vercel.app](https://framepilot-smoky.vercel.app)
+- **当前开发分支：** [`codex/framepilot-mvp`](https://github.com/1367877593-ops/Framepilot/tree/codex/framepilot-mvp)
+- **功能合并请求：** [Pull Request #1](https://github.com/1367877593-ops/Framepilot/pull/1)
+
+![镜策 FramePilot 产品预览](public/og.png)
+
+## 为什么做这个项目
+
+AIGC 视频的关键成本不只来自生成费用，还来自反复试错。创作者在正式生成前通常缺少三个工具：
+
+1. 把创意拆成单镜头、单动作的可执行方案。
+2. 判断 Prompt、运镜、时长和视觉设定是否互相冲突。
+3. 用真实生成结果反向修正 Prompt，并比较不同模型的质量和成本。
+
+FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环。
+
+## 核心工作流
+
+| 阶段 | 用户操作 | 系统输出 | 产品价值 |
+| --- | --- | --- | --- |
+| 1. 创作 Brief | 输入主题、平台、时长、目标、受众和风格 | 标准化导演需求 | 减少需求遗漏 |
+| 2. 导演生成 | 启动 Agent | 创意切口、钩子、节奏结构、视觉规范和分镜 | 将模糊想法转为制作方案 |
+| 3. 生成前评测 | 查看硬规则与风险 | 动态评分、失败原因和修改建议 | 在消耗额度前发现问题 |
+| 4. 编辑与版本 | 修改镜头或 Prompt 并重新评测 | 分数变化、版本记录和一键恢复 | 证明每轮修改是否有效 |
+| 5. 平台适配 | 选择即梦、可灵或 Runway | 对应工具的图片/视频 Prompt | 减少跨平台重复整理 |
+| 6. 生成后复盘 | 上传结果并按维度评分 | 下一轮 Prompt、模型 A/B 与成本结论 | 用真实结果持续校准 |
+| 7. 制作交付 | 选择导出格式 | Markdown、CSV、JSON、SRT、TXT | 衔接生成与剪辑流程 |
+
+## 已实现能力
+
+### 导演与分镜
+
+- 自动拆解 3—10 个镜头，并让总时长严格等于目标时长。
+- 每个镜头分别生成画面、景别、动作、运镜、转场、旁白和生成方式。
+- 将静态首帧 Prompt 与动态视频 Prompt 分开，避免互相污染。
+- 建立主体、颜色、光线、画幅和空间关系的一致性锁。
+
+### 评测与迭代
+
+- 独立规则引擎重新计算评分，不采用模型自评分。
+- 检查总时长、单镜头单动作、冲突运镜、Prompt 分层和全局设定继承。
+- 编辑后标记待评测镜头，展示重新评测前后的分数变化。
+- 保存最近 20 个方案版本，支持对比与恢复。
+
+### 真实结果复盘
+
+- 按主体一致性、Prompt 还原、细节正确性、动作完成度和时序稳定性评分。
+- 把低分维度转成下一轮约束，并一键写回镜头 Prompt。
+- 对同一镜头的不同模型比较平均分、可用率、成本、耗时和单个可用结果成本。
+
+### 平台与交付
+
+- 提供即梦 / Seedance、可灵 Kling、Runway 三套 Prompt 工作流适配。
+- 导出 Markdown 制作单、CSV 分镜表、JSON 项目数据、SRT 字幕和 TXT Prompt 包。
+- 展示每次方案来自真实模型还是离线引擎，以及路由、结构校验和独立评测阶段。
+
+## 在线模式与离线模式
+
+| 模式 | 触发条件 | 方案来源 | 评测方式 |
+| --- | --- | --- | --- |
+| AI Agent | 服务器配置 `AI_GATEWAY_API_KEY` | `ToolLoopAgent` 调用真实模型生成结构化方案 | 独立规则引擎覆盖模型自评分 |
+| 离线导演引擎 | 无密钥或模型调用失败 | 可复现的镜头蓝图与动态参数拼装 | 使用同一套独立规则引擎 |
+
+页面中的“Agent 运行报告”会明确标记本次使用的引擎和降级原因，不会把模板输出伪装成模型分析。
+
+## 评测边界
+
+生成前评分衡量的是**方案可执行性**，不是最终视频质量。
+
+| 生成前可以判断 | 必须通过真实结果判断 |
+| --- | --- |
+| 时长是否闭合 | 主体在多帧中是否稳定 |
+| 单镜头动作是否过多 | 动作是否真正完成 |
+| 运镜指令是否冲突 | 是否出现闪烁、漂移和融化 |
+| Prompt 是否缺少关键字段 | 物理运动是否自然 |
+| 全局视觉设定是否被继承 | 最终审美是否满足创作者预期 |
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A[创作 Brief] --> B[/api/director]
+    B --> C{AI 可用?}
+    C -->|是| D[ToolLoopAgent]
+    C -->|否| E[离线导演引擎]
+    D --> F[StoryboardPlan]
+    E --> F
+    F --> G[独立规则评测]
+    G --> H[编辑与版本]
+    H --> I[平台 Prompt 适配]
+    H --> J[真实结果复盘]
+    J --> K[下一轮 Prompt]
+    I --> L[制作包导出]
+    K --> G
+```
+
+更完整的模块、数据流和运行时说明见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 仓库结构与文件职责
+
+| 目录 / 文件 | 职责 | 面试时可以展示什么 |
+| --- | --- | --- |
+| `app/` | Next.js 页面、组件与 API 路由 | 完整产品交互和前后端闭环 |
+| `app/page.tsx` | 主工作台、状态管理和工作流编排 | Brief → 分镜 → 评测 → 复盘 |
+| `app/components/` | Agent 报告、结果复盘和平台适配组件 | 可解释性、实验设计和工具适配 |
+| `app/api/director/` | 真实模型调用与离线降级 | 模型接入、结构化输出和容错 |
+| `app/api/workspace/` | 工作区保存接口 | D1 与浏览器本地保存的差异 |
+| `app/api/assets/` | 真实图片/视频素材接口 | R2 对象存储和素材绑定 |
+| `lib/storyboard.ts` | Brief、镜头与方案的 Zod Schema | 数据契约与结构化输出 |
+| `lib/director-agent.ts` | `ToolLoopAgent` 配置 | Agent 指令、模型与输出约束 |
+| `lib/fallback-director.ts` | 可复现离线导演引擎 | 无 API Key Demo 与安全降级 |
+| `lib/evaluate-storyboard.ts` | 生成前动态评测 | 非模型自评分的确定性 Checker |
+| `lib/generation-review.ts` | 生成后评分、诊断和模型 A/B | 数据闭环与成本效率决策 |
+| `lib/prompt-adapters.ts` | 即梦、可灵、Runway Prompt 适配 | 多平台产品抽象 |
+| `lib/export-package.ts` | 五种制作交付格式 | 从产品结果衔接实际制作 |
+| `tests/` | 规则、Schema、导出、实验与存档测试 | 21 项可复现自动测试 |
+| `ARCHITECTURE.md` | 技术架构与设计取舍 | 为什么这样拆模块 |
+| `PRODUCT_BRIEF.md` | 用户问题、范围和成功指标 | AI 产品经理思考过程 |
+| `DEPLOYMENT.md` | 本地、Vercel 与 Cloudflare 部署说明 | 环境差异与上线边界 |
+| `.github/workflows/ci.yml` | 自动化检查 | 工程质量和持续集成 |
 
 ## 技术栈
 
-- Next.js 16 / React 19 / TypeScript
+- Next.js 16、React 19、TypeScript 5
 - Tailwind CSS 4
 - Vercel AI SDK `ToolLoopAgent`
-- Zod 结构化输出校验
+- Zod 结构化数据校验
+- Cloudflare D1 / R2（完整持久化版本）
+- Vercel（在线演示版本）
 
 ## 本地运行
 
 需要 Node.js 22.13 或更高版本。
 
 ```bash
+git clone https://github.com/1367877593-ops/Framepilot.git
+cd Framepilot
+git switch codex/framepilot-mvp
 npm install
 npm run dev
 ```
 
-打开 `http://localhost:3000`。
+打开 [http://localhost:3000](http://localhost:3000)。
 
-## 启用真实 AI Agent
-
-项目默认不需要密钥即可演示完整流程。如果需要启用真实模型生成：
+### 启用真实 AI Agent
 
 ```bash
 cp .env.example .env.local
 ```
 
-然后在 `.env.local` 中配置：
+在 `.env.local` 中填写：
 
 ```env
 AI_GATEWAY_API_KEY=your_key_here
 ```
 
-未配置密钥或模型调用失败时，接口会自动回退至离线导演引擎，不影响演示和生成前评测。
+密钥只在服务器端读取，不应提交到 GitHub，也不要添加 `NEXT_PUBLIC_` 前缀。
 
-## 评测边界
-
-当前评分是“生成前可执行性评测”，由独立规则引擎根据镜头时长、动作复杂度、运镜冲突、Prompt 完整性与全局一致性动态计算，不采用模型自评分。它不代表最终视频质量。主体稳定性、动作完成度、物理合理性和画面闪烁等指标，必须在上传真实生成视频后进行第二阶段评测。
-
-## 主要目录
-
-```text
-app/page.tsx                 产品界面与交互
-app/api/director/route.ts    Agent 接口与离线回退
-lib/director-agent.ts        ToolLoopAgent 配置
-lib/evaluate-storyboard.ts   确定性的动态规则评分引擎
-lib/fallback-director.ts     可复现的离线导演引擎
-lib/generation-review.ts     生成后评分、诊断与模型 A/B 实验
-lib/prompt-adapters.ts       多平台 Prompt 工作流适配
-lib/export-package.ts        制作包文件生成
-lib/storyboard.ts            输入、分镜与评测数据结构
-```
-
-## 验证
+## 测试与构建
 
 ```bash
 npx tsc --noEmit
+npm run lint
+npm test
 npm run build
 ```
+
+当前测试覆盖：动态评测、评分修复、工作区 Schema、真实结果复盘、模型 A/B、Prompt 适配、制作包导出和 Agent 运行记录。
+
+## 部署能力差异
+
+| 能力 | Vercel Demo | Cloudflare Sites 完整版 |
+| --- | --- | --- |
+| 分镜生成与离线降级 | 支持 | 支持 |
+| 生成前评测与版本 | 支持 | 支持 |
+| Prompt 适配与导出 | 支持 | 支持 |
+| 工作区保存 | 浏览器本地 | D1 云端保存 |
+| 真实素材上传 | 暂未配置 | R2 对象存储 |
+| 真实模型 | 配置密钥后支持 | 配置密钥后支持 |
+
+具体发布步骤和上线检查见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+
+## 产品路线图
+
+- [x] P0：动态生成前评测、编辑重评、版本记录和工作区保存
+- [x] P0：真实结果复盘、Prompt 回写、模型 A/B 和制作包导出
+- [x] P0：即梦、可灵、Runway Prompt 工作流适配
+- [x] P1：Agent 运行来源、处理阶段和降级原因可验证
+- [ ] P1：接入真实模型并记录调用成本、时延和失败率
+- [ ] P1：为 Vercel 配置持久数据库与对象存储
+- [ ] P2：接入图片/视频模型 API，形成自动生成与回传任务
+- [ ] P2：建立真实样本集和 Prompt 回归评测
+
+## 进一步阅读
+
+- [产品 Brief](PRODUCT_BRIEF.md)
+- [系统架构](ARCHITECTURE.md)
+- [部署说明](DEPLOYMENT.md)
