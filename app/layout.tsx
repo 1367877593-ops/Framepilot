@@ -13,6 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000',
+  ),
   title: '镜策 FramePilot · AI 短视频分镜导演',
   description: '把模糊创意转化为可执行、可评测、可剪辑的短视频分镜与 Prompt。',
   openGraph: {
