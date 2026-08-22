@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileDirectorPlan } from '../lib/compile-director-plan';
+import { buildCompileReport, compileDirectorPlan } from '../lib/compile-director-plan';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
 import { createFallbackPlan } from '../lib/fallback-director';
 import type { DirectorInput } from '../lib/storyboard';
@@ -24,7 +24,7 @@ test('编译层只补齐机械约束并保留模型创意内容', () => {
   draft.shots[0].videoPrompt = '人物轻轻晃动身体，杯身留在包内';
   draft.shots[0].negativePrompt = '';
 
-  const compiled = compileDirectorPlan(input, draft);
+  const compiled = compileDirectorPlan(input, draft).plan;
   const first = compiled.shots[0];
 
   assert.match(compiled.logline, /15秒/);
@@ -51,7 +51,7 @@ test('编译后的完整 Prompt 可以通过静态动态分离硬检查', () => 
     shot.negativePrompt = '';
   }
 
-  const evaluated = applyDynamicEvaluation(input, compileDirectorPlan(input, draft));
+  const evaluated = applyDynamicEvaluation(input, compileDirectorPlan(input, draft).plan);
   const promptCheck = evaluated.evaluation.hardChecks.find(
     (check) => check.label === '静态/动态 Prompt 分离',
   );
@@ -64,7 +64,7 @@ test('编译层消除固定机位与移动运镜的机械冲突', () => {
   draft.shots[0].camera = '固定机位，轻微弧线环绕';
   draft.shots[0].videoPrompt = '杯身雾气显现，镜头固定轻微弧线环绕，持续3秒，保持主体、场景、光线不变，不新增物体';
 
-  const compiled = compileDirectorPlan(input, draft);
+  const compiled = compileDirectorPlan(input, draft).plan;
   const evaluated = applyDynamicEvaluation(input, compiled);
   const cameraCheck = evaluated.evaluation.hardChecks.find(
     (check) => check.label === '无冲突运镜',
@@ -84,13 +84,77 @@ test('启用参考素材后所有镜头继承一致性规则，关闭后可以�
     locks: ['杯身砖红色', '杯盖黑色', '圆柱比例不变'],
   }];
 
-  const compiled = compileDirectorPlan(input, draft, references);
+  const compiled = compileDirectorPlan(input, draft, references).plan;
   assert.ok(compiled.shots.every((shot) => shot.imagePrompt.includes('【参考素材一致性】')));
   assert.ok(compiled.shots.every((shot) => shot.videoPrompt.includes('砖红保温杯正面')));
   assert.ok(compiled.styleBible.consistencyLocks.includes('商品参考：砖红保温杯正面'));
 
-  const cleared = compileDirectorPlan(input, compiled, []);
+  const cleared = compileDirectorPlan(input, compiled, []).plan;
   assert.ok(cleared.shots.every((shot) => !shot.imagePrompt.includes('【参考素材一致性】')));
   assert.ok(cleared.shots.every((shot) => !shot.videoPrompt.includes('【参考素材一致性】')));
   assert.ok(cleared.styleBible.consistencyLocks.every((lock) => !lock.startsWith('商品参考：')));
+});
+
+test('完整方案的自主达标率为满分且不产生任何补齐', () => {
+  const draft = createFallbackPlan(input);
+  const result = compileDirectorPlan(input, draft);
+  const report = buildCompileReport({
+    input,
+    rawPlan: draft,
+    result,
+    compiledScore: applyDynamicEvaluation(input, result.plan).evaluation.totalScore,
+    engine: 'offline',
+  });
+
+  assert.equal(report.autonomyRate, 100);
+  assert.equal(report.checkpointPassed, report.checkpointTotal);
+  assert.equal(report.patches.filter((patch) => patch.kind === 'fix').length, 0);
+  assert.equal(report.rawScore, report.compiledScore);
+});
+
+test('缺字段的方案会记录每一处补齐，并让编译前后的分数拉开差距', () => {
+  const draft = createFallbackPlan(input);
+  for (const shot of draft.shots) {
+    shot.imagePrompt = shot.visual;
+    shot.videoPrompt = shot.action;
+    shot.negativePrompt = '';
+  }
+  draft.styleBible.consistencyLocks = [];
+
+  const result = compileDirectorPlan(input, draft);
+  const report = buildCompileReport({
+    input,
+    rawPlan: draft,
+    result,
+    compiledScore: applyDynamicEvaluation(input, result.plan).evaluation.totalScore,
+    engine: 'ai',
+  });
+  const fixes = report.patches.filter((patch) => patch.kind === 'fix');
+
+  assert.ok(report.autonomyRate < 100);
+  assert.ok(report.rawScore < report.compiledScore, '编译后分数应当高于模型原始分');
+  assert.equal(report.checkpointTotal - report.checkpointPassed, fixes.length);
+  assert.ok(fixes.some((patch) => patch.field === '图片 Prompt' && /画幅/.test(patch.reason)));
+  assert.ok(fixes.some((patch) => patch.field === '视频 Prompt' && /时长/.test(patch.reason)));
+  assert.ok(fixes.some((patch) => patch.field === '负面 Prompt'));
+  assert.ok(fixes.some((patch) => patch.field === '一致性锁' && patch.shotId === null));
+  assert.ok(fixes.every((patch) => patch.change.trim().length > 0));
+});
+
+test('参考素材注入不计入模型自主达标率', () => {
+  const draft = createFallbackPlan(input);
+  const references: ReferenceContext[] = [{
+    label: '砖红保温杯正面',
+    role: 'product',
+    description: '哑光砖红杯身，黑色圆形杯盖，无品牌文字',
+    locks: ['杯身砖红色', '杯盖黑色'],
+  }];
+
+  const withReferences = compileDirectorPlan(input, draft, references);
+  const baseline = compileDirectorPlan(input, draft, []);
+
+  assert.equal(withReferences.checkpointTotal, baseline.checkpointTotal);
+  assert.equal(withReferences.checkpointPassed, baseline.checkpointPassed);
+  assert.ok(withReferences.patches.some((patch) => patch.kind === 'reference'));
+  assert.ok(withReferences.patches.every((patch) => patch.kind !== 'fix'));
 });

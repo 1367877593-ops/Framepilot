@@ -41,10 +41,11 @@ test('工作区存档能够校验完整方案和版本', () => {
 
   const parsedPayload = WorkspacePayloadSchema.safeParse(payload);
   assert.equal(parsedPayload.success, true);
-  assert.equal(parsedPayload.success && parsedPayload.data.schemaVersion, 3);
+  assert.equal(parsedPayload.success && parsedPayload.data.schemaVersion, 4);
   assert.deepEqual(parsedPayload.success && parsedPayload.data.generationReviews, []);
   assert.deepEqual(parsedPayload.success && parsedPayload.data.referenceAssets, []);
   assert.equal(parsedPayload.success && parsedPayload.data.lastAgentRun, null);
+  assert.equal(parsedPayload.success && parsedPayload.data.lastCompileReport, null);
   assert.equal(
     WorkspaceSaveSchema.safeParse({ id: '86e1a702-78dd-4c38-bc73-e75d81649cf0', payload }).success,
     true,

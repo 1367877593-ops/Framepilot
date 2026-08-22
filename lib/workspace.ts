@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AgentRunSchema } from './agent-run';
+import { CompileReportSchema } from './compile-director-plan';
 import { GenerationReviewSchema } from './generation-review';
 import { ReferenceLibrarySchema } from './reference-library';
 import { DirectorInputSchema, StoryboardPlanSchema } from './storyboard';
@@ -54,20 +55,39 @@ const WorkspacePayloadV3Schema = z.object({
   referenceAssets: ReferenceLibrarySchema,
 });
 
+const WorkspacePayloadV4Schema = WorkspacePayloadV3Schema.extend({
+  schemaVersion: z.literal(4),
+  lastCompileReport: CompileReportSchema.nullable().default(null),
+});
+
 export const WorkspacePayloadSchema = z
-  .union([WorkspacePayloadV3Schema, WorkspacePayloadV2Schema, WorkspacePayloadV1Schema])
+  .union([
+    WorkspacePayloadV4Schema,
+    WorkspacePayloadV3Schema,
+    WorkspacePayloadV2Schema,
+    WorkspacePayloadV1Schema,
+  ])
   .transform((payload) => {
     if (payload.schemaVersion === 1) {
       return {
         ...payload,
-        schemaVersion: 3 as const,
+        schemaVersion: 4 as const,
         generationReviews: [],
         lastAgentRun: null,
         referenceAssets: [],
+        lastCompileReport: null,
       };
     }
     if (payload.schemaVersion === 2) {
-      return { ...payload, schemaVersion: 3 as const, referenceAssets: [] };
+      return {
+        ...payload,
+        schemaVersion: 4 as const,
+        referenceAssets: [],
+        lastCompileReport: null,
+      };
+    }
+    if (payload.schemaVersion === 3) {
+      return { ...payload, schemaVersion: 4 as const, lastCompileReport: null };
     }
     return payload;
   });
