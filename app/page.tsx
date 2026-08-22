@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiKeySetup, type AiStatus } from './components/api-key-setup';
 import { GenerationReviewPanel } from './components/generation-review-panel';
 import { PromptAdapterPanel } from './components/prompt-adapter-panel';
@@ -19,6 +19,17 @@ import {
 } from '../lib/shot-timing';
 import type { AgentRun } from '../lib/agent-run';
 import { briefTemplates, defaultBriefTemplate } from '../lib/brief-templates';
+import { ProjectSwitcher } from './components/project-switcher';
+import {
+  autoNameProjects,
+  createProjectMeta,
+  ensureProjectIndex,
+  removeProject,
+  touchProject,
+  workspaceStorageKey,
+  writeProjectIndex,
+  type ProjectMeta,
+} from '../lib/projects';
 import {
   buildCompileReport,
   compileDirectorPlan,
@@ -33,7 +44,7 @@ import {
   type ReferenceAsset,
 } from '../lib/reference-library';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
-import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
+import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
 const ReferenceLibraryPanel = dynamic(() =>
   import('./components/reference-library-panel').then((module) => module.ReferenceLibraryPanel),
@@ -67,8 +78,6 @@ type WorkspaceResponse = {
   payload?: WorkspacePayload;
   error?: string;
 };
-const workspaceIdStorageKey = 'framepilot-workspace-id';
-const localWorkspaceStorageKey = (id: string) => `framepilot-workspace-${id}`;
 const currentOfflineNote = '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。';
 
 const initialInput: DirectorInput = defaultBriefTemplate.input;
@@ -473,6 +482,7 @@ export default function Home() {
   const [versions, setVersions] = useState<PlanVersion[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [saveBackend, setSaveBackend] = useState<'cloud' | 'browser'>('cloud');
@@ -507,68 +517,69 @@ export default function Home() {
     return () => controller.abort();
   }, []);
 
+  /** 载入或重置整份工作区状态；切换项目时必须整体替换，避免上一个项目的内容漏过来。 */
+  const applyPayload = useCallback((restored: WorkspacePayload | null) => {
+    setForm(restored?.form ?? initialInput);
+    setPlan(restored?.plan ?? null);
+    setEvaluationInput(restored?.evaluationInput ?? initialInput);
+    setVersions(restored?.versions ?? []);
+    setActiveVersionId(restored?.activeVersionId ?? null);
+    setMode(restored?.mode ?? null);
+    setNote(restored ? (restored.mode === 'offline' ? currentOfflineNote : restored.note) : '');
+    setGenerationReviews(restored?.generationReviews ?? []);
+    setReferenceAssets(restored?.referenceAssets ?? []);
+    setLastAgentRun(restored?.lastAgentRun ?? null);
+    setLastCompileReport(restored?.lastCompileReport ?? null);
+    setSelectedShot(restored?.plan?.shots[0]?.id ?? null);
+    setDirtyShotIds([]);
+    setStructureDirty(false);
+    setLastEvaluationChange(null);
+    setTab('overview');
+  }, []);
+
+  // 打开当前项目：首次挂载时先解析项目索引，之后每次切换项目重新执行。
   useEffect(() => {
     const controller = new AbortController();
 
-    const restoreWorkspace = async () => {
-      let id = window.localStorage.getItem(workspaceIdStorageKey);
-      if (!id) {
-        id = window.crypto.randomUUID();
-        window.localStorage.setItem(workspaceIdStorageKey, id);
+    const openProject = async () => {
+      // localStorage 读不到服务端，只能在挂载后做；设置 id 会再次触发本 effect 完成载入。
+      if (!workspaceId) {
+        const index = ensureProjectIndex();
+        setProjects(index.projects);
+        setWorkspaceId(index.activeId);
+        return;
       }
-      setWorkspaceId(id);
-
+      const id = workspaceId;
       try {
         const response = await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, {
           signal: controller.signal,
         });
         if (response.status === 501) {
           setSaveBackend('browser');
-          const localPayload = window.localStorage.getItem(localWorkspaceStorageKey(id));
+          const localPayload = window.localStorage.getItem(workspaceStorageKey(id));
           if (!localPayload) {
+            applyPayload(null);
             setSaveStatus('saved');
             return;
           }
-          const restored = JSON.parse(localPayload) as WorkspacePayload;
-          setForm(restored.form);
-          setPlan(restored.plan);
-          setEvaluationInput(restored.evaluationInput);
-          setVersions(restored.versions);
-          setActiveVersionId(restored.activeVersionId);
-          setMode(restored.mode);
-          setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
-          setGenerationReviews(restored.generationReviews ?? []);
-          setReferenceAssets(restored.referenceAssets ?? []);
-          setLastAgentRun(restored.lastAgentRun ?? null);
-          setLastCompileReport(restored.lastCompileReport ?? null);
-          setSelectedShot(restored.plan?.shots[0]?.id ?? null);
+          const parsed = WorkspacePayloadSchema.safeParse(JSON.parse(localPayload));
+          if (!parsed.success) throw new Error('本地工作区数据无法读取。');
+          applyPayload(parsed.data);
           setSaveStatus('saved');
           return;
         }
         if (response.status === 404) {
+          applyPayload(null);
           setSaveStatus('saved');
           return;
         }
         const data = (await response.json()) as WorkspaceResponse;
         if (!response.ok || !data.payload) throw new Error(data.error ?? '工作区恢复失败。');
 
-        const restored = data.payload;
-        setForm(restored.form);
-        setPlan(restored.plan);
-        setEvaluationInput(restored.evaluationInput);
-        setVersions(restored.versions);
-        setActiveVersionId(restored.activeVersionId);
-        setMode(restored.mode);
-        setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
-        setGenerationReviews(restored.generationReviews);
-        setReferenceAssets(restored.referenceAssets);
-        setLastAgentRun(restored.lastAgentRun);
-        setLastCompileReport(restored.lastCompileReport);
-        setSelectedShot(restored.plan?.shots[0]?.id ?? null);
-        setTab('overview');
+        applyPayload(data.payload);
         setSaveStatus('saved');
-        if (restored.plan) {
-          setToast(`已恢复 ${restored.versions.length} 个方案版本`);
+        if (data.payload.plan) {
+          setToast(`已恢复 ${data.payload.versions.length} 个方案版本`);
           window.setTimeout(() => setToast(''), 2200);
         }
       } catch (caught) {
@@ -581,9 +592,9 @@ export default function Home() {
       }
     };
 
-    void restoreWorkspace();
+    void openProject();
     return () => controller.abort();
-  }, []);
+  }, [applyPayload, workspaceId]);
 
   useEffect(() => {
     if (!workspaceReady || !workspaceId) return;
@@ -613,7 +624,7 @@ export default function Home() {
           signal: controller.signal,
         });
         if (response.status === 501) {
-          window.localStorage.setItem(localWorkspaceStorageKey(workspaceId), JSON.stringify(payload));
+          window.localStorage.setItem(workspaceStorageKey(workspaceId), JSON.stringify(payload));
           setSaveBackend('browser');
           setSaveStatus('saved');
           return;
@@ -625,6 +636,13 @@ export default function Home() {
           console.error('Workspace save failed.', caught);
           setSaveStatus('error');
         }
+      } finally {
+        // 项目列表里的更新时间与自动命名跟着存档一起走，保证切换器上的信息不过期。
+        if (!controller.signal.aborted) {
+          setProjects((current) =>
+            touchProject(autoNameProjects(current, workspaceId, plan?.title ?? null), workspaceId),
+          );
+        }
       }
     }, 500);
 
@@ -633,6 +651,69 @@ export default function Home() {
       controller.abort();
     };
   }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, lastCompileReport, mode, note, plan, referenceAssets, versions, workspaceId, workspaceReady]);
+
+  // 项目索引跟着列表与当前项目走；只有两者都就绪才写盘，避免初始化时写出空索引。
+  useEffect(() => {
+    if (!workspaceId || projects.length === 0) return;
+    if (!projects.some((project) => project.id === workspaceId)) return;
+    writeProjectIndex({ version: 1, activeId: workspaceId, projects });
+  }, [projects, workspaceId]);
+
+  const switchProject = (id: string) => {
+    if (id === workspaceId) return;
+    // 先关掉自动保存，再切 id，否则当前项目的内容会被写进目标项目。
+    setWorkspaceReady(false);
+    setSaveStatus('loading');
+    setWorkspaceId(id);
+  };
+
+  const createProject = () => {
+    const meta = createProjectMeta();
+    setWorkspaceReady(false);
+    setSaveStatus('loading');
+    setProjects((current) => [...current, meta]);
+    setWorkspaceId(meta.id);
+    setToast('已新建方案，原有方案保留在切换器里');
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const renameProject = (id: string, name: string) => {
+    setProjects((current) => touchProject(current, id, { name }));
+  };
+
+  const deleteProject = async (id: string) => {
+    const target = projects.find((project) => project.id === id);
+    if (!target || projects.length <= 1) return;
+    if (!window.confirm(`确认删除方案「${target.name}」？其中的分镜、版本与复盘记录都会一起删除，无法恢复。`)) return;
+
+    // 先把这个项目的本地素材清掉，再删存档，避免留下取不回来的孤儿 blob。
+    const stored = window.localStorage.getItem(workspaceStorageKey(id));
+    if (stored) {
+      const parsed = WorkspacePayloadSchema.safeParse(JSON.parse(stored));
+      if (parsed.success) {
+        await deleteLocalAssets([
+          ...parsed.data.referenceAssets.map((reference) => reference.asset.key),
+          ...parsed.data.generationReviews.map((review) => review.asset.key),
+        ]);
+      }
+      window.localStorage.removeItem(workspaceStorageKey(id));
+    }
+    if (saveBackend === 'cloud') {
+      await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(
+        (caught) => console.error('Workspace delete failed.', caught),
+      );
+    }
+
+    const remaining = removeProject(projects, id);
+    setProjects(remaining);
+    if (id === workspaceId) {
+      setWorkspaceReady(false);
+      setSaveStatus('loading');
+      setWorkspaceId(remaining[0].id);
+    }
+    setToast(`已删除方案「${target.name}」`);
+    window.setTimeout(() => setToast(''), 2400);
+  };
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -926,7 +1007,7 @@ export default function Home() {
     <main className="min-h-screen bg-[#f5f4ef] text-[#22211f]">
       <header className="sticky top-0 z-30 border-b border-black/8 bg-[#f5f4ef]/92 px-5 py-3 backdrop-blur-xl md:px-8">
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
-          <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
+          <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div><ProjectSwitcher projects={projects} activeId={workspaceId} busy={!workspaceReady} onSwitch={switchProject} onCreate={createProject} onRename={renameProject} onDelete={(id) => void deleteProject(id)} /></div>
           <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : saveBackend === 'browser' ? '浏览器本地保存' : '工作区已保存'}</span>{aiStatus && <span title={`${aiStatus.provider} · ${aiStatus.model}`} className={`rounded-full px-3 py-1.5 text-[11px] ${aiStatus.configured ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#fff0e7] text-[#a44d28]'}`}>{aiStatus.configured ? '大模型已接入' : '待配置本地 API Key'}</span>}{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
           <div className="relative"><button onClick={() => setExportOpen((current) => !current)} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} aria-expanded={exportOpen} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作包 ▾</button>{exportOpen && <div className="absolute right-0 top-11 z-50 w-52 overflow-hidden rounded-2xl border border-black/10 bg-white p-2 shadow-2xl">{exportArtifacts.map((artifact) => <button key={artifact.id} onClick={() => exportPlan(artifact)} className="block w-full rounded-xl px-3 py-2.5 text-left text-xs text-black/60 transition hover:bg-[#edf3ef] hover:text-[#1f4f45]">{artifact.label}<span className="float-right text-[9px] uppercase text-black/30">.{artifact.extension}</span></button>)}</div>}</div>
         </div>
