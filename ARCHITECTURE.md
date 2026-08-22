@@ -29,9 +29,10 @@ sequenceDiagram
         API->>FB: 生成可复现方案
         FB-->>API: StoryboardPlan
     end
+    API->>EV: 先对未编译方案评一次（模型原始分）
     API->>PC: 补齐机械约束并继承参考素材锁
-    PC->>EV: 重新计算评分与风险
-    EV-->>UI: 最终方案 + AgentRun
+    PC->>EV: 重新计算评分与风险（交付分）
+    EV-->>UI: 最终方案 + AgentRun + 编译报告
     UI->>ST: 自动保存方案和版本
     U->>UI: 编辑镜头 / 上传结果 / 重新评测
     UI->>EV: 执行确定性检查
@@ -45,7 +46,8 @@ sequenceDiagram
 | 产品工作台 | `app/page.tsx` | 管理 Brief、方案、版本、标签页和导出交互 |
 | 导演接口 | `app/api/director/route.ts` | 校验输入、路由在线/离线引擎、统一返回 |
 | 真实 Agent | `lib/director-agent.ts` | 定义模型、Agent 指令和结构化输出 |
-| Prompt 编译 | `lib/compile-director-plan.ts` | 补齐机械字段、清理冲突运镜并继承参考素材锁 |
+| Prompt 编译 | `lib/compile-director-plan.ts` | 补齐机械字段、清理冲突运镜、继承参考素材锁，并记录每一处补齐 |
+| 时长与镜头结构 | `lib/shot-timing.ts` | 时长重分配、镜头拆分、时间轴计算 |
 | 离线引擎 | `lib/fallback-director.ts` | 根据主题和参数生成可复现分镜 |
 | 规则评测 | `lib/evaluate-storyboard.ts` | 计算维度分、硬规则、风险和镜头问题 |
 | 结果复盘 | `lib/generation-review.ts` | 真实结果评分、诊断、Prompt 回写和模型 A/B |
@@ -54,6 +56,8 @@ sequenceDiagram
 | 工作区契约 | `lib/workspace.ts` | 版本、复盘记录和 AgentRun 的存档 Schema |
 | 素材接口 | `app/api/assets/route.ts` | 校验并保存真实图片或视频 |
 | 参考素材库 | `lib/reference-library.ts`、`app/api/references/route.ts` | 保存参考图元数据、限制启用数量并隔离 R2 文件路径 |
+| 素材类型契约 | `lib/asset-types.ts` | 类型与体积的唯一事实来源，客户端与服务端共用 |
+| 本地素材存储 | `lib/local-asset-store.ts` | 无对象存储时把素材存入 IndexedDB |
 
 ## 4. 数据契约
 
@@ -63,7 +67,7 @@ sequenceDiagram
 2. `Shot`：画面、景别、动作、运镜、旁白、双层 Prompt、风险。
 3. `StoryboardPlan`：创意概要、视觉规范、镜头数组和评测结果。
 
-模型输出、离线输出、API 返回和工作区保存共用同一套 Schema，避免不同路径产生不兼容数据。工作区 V3 新增参考素材元数据，并自动兼容 V1 / V2 存档。
+模型输出、离线输出、API 返回和工作区保存共用同一套 Schema，避免不同路径产生不兼容数据。工作区 V3 新增参考素材元数据，V4 新增编译报告，并自动兼容 V1 / V2 / V3 存档。
 
 ## 5. 为什么不采用模型自评分
 
@@ -74,6 +78,12 @@ sequenceDiagram
 - 真实视频质量由第二阶段人工复盘记录。
 
 这样得到的生成前评分可以重复运行、编写单元测试，也便于解释每个扣分原因。
+
+### 编译层曾经污染过这套评分
+
+规则引擎解决了「模型不该给自己打分」，但没有解决「编译层替模型答题」。确定性 Prompt 编译会把评测器要检查的字段直接补进方案，而评测在编译之后运行，于是几个维度必然满分。
+
+现在的做法是对同一份方案评两次：编译前的原始分反映模型自身水平，编译后的交付分反映用户拿到的方案质量，两者之差全部由 `CompileReport` 中的补齐记录解释。机械约束被显式拆成检查点（全局 5 项 + 每镜头 9 项），模型自行满足即计入自主达标率；用户启用参考素材而注入的规则标记为 `kind='reference'`，不计入达标率。
 
 ## 6. Agent 运行可解释性
 
@@ -92,7 +102,7 @@ sequenceDiagram
 | 环境 | 方案与版本 | 图片 / 视频 |
 | --- | --- | --- |
 | Cloudflare Sites | D1 | R2 |
-| Vercel Demo | 浏览器 `localStorage` | 暂未配置 |
+| Vercel Demo | 浏览器 `localStorage` | 浏览器 `IndexedDB` |
 | 本地开发 | Miniflare D1 | Miniflare R2 |
 
 Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自动切换为浏览器本地保存，并在页面顶部明确展示。
@@ -103,7 +113,9 @@ Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自�
 - 无模型密钥：不发起外部请求，直接使用离线引擎。
 - 模型调用失败：记录安全化降级原因，使用离线方案。
 - 分镜被编辑：标记评分已过期，重新评测前禁止导出。
-- Vercel 无对象存储：禁用素材上传并展示能力边界。
+- 无对象存储：素材改存浏览器 IndexedDB，并明确提示只保存在当前设备。
+- 本地素材读不到（换设备或清理浏览数据）：说明原因而不是显示裂图。
+- 浏览器存储配额超限：提示先删除素材而不是静默失败。
 - 工作区数据不合法：拒绝读取，避免错误状态污染页面。
 
 ## 9. 测试策略
@@ -119,3 +131,7 @@ Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自�
 - Prompt 适配器保留所有镜头并遵循平台差异。
 - CSV 转义、SRT 时间轴和五类制作包正确生成。
 - AgentRun 明确在线、离线和降级状态。
+- 完整方案的自主达标率为满分且不产生补齐；缺字段方案会拉开编译前后分差并记录每一处补齐。
+- 时长重分配精确闭合、镜头数量无法承载目标时长时拒绝分配、拆分保持总时长不变。
+- 时间轴等比铺开、缺口与超出刻度线的占比计算正确。
+- 本地素材 key 通过与 R2 相同的素材校验，且不会与 R2 路径互相误判。
