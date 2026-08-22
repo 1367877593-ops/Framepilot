@@ -16,10 +16,11 @@ sequenceDiagram
     participant API as Director API
     participant AI as ToolLoopAgent
     participant FB as 离线导演引擎
+    participant PC as Prompt 编译器
     participant EV as 规则评测引擎
     participant ST as 工作区存储
 
-    U->>UI: 提交创作 Brief
+    U->>UI: 提交 Brief 与启用的参考素材规则
     UI->>API: POST /api/director
     alt AI Gateway 可用
         API->>AI: 生成结构化 StoryboardPlan
@@ -28,7 +29,8 @@ sequenceDiagram
         API->>FB: 生成可复现方案
         FB-->>API: StoryboardPlan
     end
-    API->>EV: 重新计算评分与风险
+    API->>PC: 补齐机械约束并继承参考素材锁
+    PC->>EV: 重新计算评分与风险
     EV-->>UI: 最终方案 + AgentRun
     UI->>ST: 自动保存方案和版本
     U->>UI: 编辑镜头 / 上传结果 / 重新评测
@@ -43,6 +45,7 @@ sequenceDiagram
 | 产品工作台 | `app/page.tsx` | 管理 Brief、方案、版本、标签页和导出交互 |
 | 导演接口 | `app/api/director/route.ts` | 校验输入、路由在线/离线引擎、统一返回 |
 | 真实 Agent | `lib/director-agent.ts` | 定义模型、Agent 指令和结构化输出 |
+| Prompt 编译 | `lib/compile-director-plan.ts` | 补齐机械字段、清理冲突运镜并继承参考素材锁 |
 | 离线引擎 | `lib/fallback-director.ts` | 根据主题和参数生成可复现分镜 |
 | 规则评测 | `lib/evaluate-storyboard.ts` | 计算维度分、硬规则、风险和镜头问题 |
 | 结果复盘 | `lib/generation-review.ts` | 真实结果评分、诊断、Prompt 回写和模型 A/B |
@@ -50,6 +53,7 @@ sequenceDiagram
 | 制作包导出 | `lib/export-package.ts` | 生成 Markdown、CSV、JSON、SRT 和 TXT |
 | 工作区契约 | `lib/workspace.ts` | 版本、复盘记录和 AgentRun 的存档 Schema |
 | 素材接口 | `app/api/assets/route.ts` | 校验并保存真实图片或视频 |
+| 参考素材库 | `lib/reference-library.ts`、`app/api/references/route.ts` | 保存参考图元数据、限制启用数量并隔离 R2 文件路径 |
 
 ## 4. 数据契约
 
@@ -59,7 +63,7 @@ sequenceDiagram
 2. `Shot`：画面、景别、动作、运镜、旁白、双层 Prompt、风险。
 3. `StoryboardPlan`：创意概要、视觉规范、镜头数组和评测结果。
 
-模型输出、离线输出、API 返回和工作区保存共用同一套 Schema，避免不同路径产生不兼容数据。
+模型输出、离线输出、API 返回和工作区保存共用同一套 Schema，避免不同路径产生不兼容数据。工作区 V3 新增参考素材元数据，并自动兼容 V1 / V2 存档。
 
 ## 5. 为什么不采用模型自评分
 
@@ -109,6 +113,7 @@ Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自�
 - 完整方案通过规则检查，缺陷会导致对应扣分。
 - 修复缺陷后分数可以恢复。
 - 工作区 Schema 兼容旧版本并限制记录数量。
+- 参考素材只接受图片、最多保存 12 份且最多启用 4 份，并可从全部 Prompt 中同步或清理。
 - 图片和视频使用不同复盘维度。
 - 模型 A/B 能区分质量冠军、成本冠军和综合推荐。
 - Prompt 适配器保留所有镜头并遵循平台差异。

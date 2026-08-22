@@ -17,6 +17,12 @@ test('在线运行记录明确真实模型且没有降级原因', () => {
   assert.ok(run.stages.every((stage) => stage.status === 'completed'));
 });
 
+test('运行记录能够标记 DeepSeek V4-Pro 直连', () => {
+  const run = createAiAgentRun(seed, 'deepseek-v4-pro', 'DeepSeek');
+  assert.equal(run.model, 'deepseek-v4-pro');
+  assert.match(run.stages.find((stage) => stage.id === 'routing')?.detail ?? '', /DeepSeek/);
+});
+
 test('未配置密钥时明确标记没有发起模型请求', () => {
   const run = createOfflineAgentRun(seed, 'missing-key');
   assert.equal(run.engine, 'offline');

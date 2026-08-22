@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createAiAgentRun, createOfflineAgentRun } from '../../../lib/agent-run';
-import { directorAgent } from '../../../lib/director-agent';
+import { getAiRuntimeConfig } from '../../../lib/ai-config';
+import { compileDirectorPlan } from '../../../lib/compile-director-plan';
+import { generateDirectorPlan } from '../../../lib/director-agent';
 import { applyDynamicEvaluation } from '../../../lib/evaluate-storyboard';
 import { createFallbackPlan } from '../../../lib/fallback-director';
-import { DirectorInputSchema } from '../../../lib/storyboard';
+import { DirectorRequestSchema } from '../../../lib/reference-library';
 
 export async function POST(request: Request) {
   const started = Date.now();
@@ -12,36 +14,55 @@ export async function POST(request: Request) {
     startedAt: new Date(started).toISOString(),
     durationMs: Date.now() - started,
   });
-  const parsed = DirectorInputSchema.safeParse(await request.json());
+  const parsed = DirectorRequestSchema.safeParse(await request.json());
   if (!parsed.success) {
     return NextResponse.json(
       { error: '创作需求不完整，请补充主题、受众和风格后再试。' },
       { status: 400 },
     );
   }
+  const { references, ...directorInput } = parsed.data;
 
-  if (!process.env.AI_GATEWAY_API_KEY) {
+  const aiConfig = getAiRuntimeConfig();
+  if (!aiConfig) {
+    const fallback = createFallbackPlan(directorInput);
     return NextResponse.json({
-      plan: createFallbackPlan(parsed.data),
+      plan: applyDynamicEvaluation(
+        directorInput,
+        compileDirectorPlan(directorInput, fallback, references),
+      ),
       mode: 'offline',
-      note: '当前使用可复现的离线导演引擎。配置 AI Gateway 后会自动切换为真实模型生成。',
+      note: '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。',
       agentRun: createOfflineAgentRun(runSeed(), 'missing-key'),
     });
   }
 
   try {
-    const result = await directorAgent.generate({
-      prompt: `请为以下 Brief 生成完整短视频方案：\n${JSON.stringify(parsed.data, null, 2)}`,
-    });
+    const output = await generateDirectorPlan(
+      aiConfig,
+      `请为以下 Brief 生成完整短视频方案，并只输出符合 Schema 的 JSON。参考素材图片本身不会发送给你，请严格依据其中已经由用户确认的文字描述和一致性锁：\n${JSON.stringify(parsed.data, null, 2)}`,
+    );
     return NextResponse.json({
-      plan: applyDynamicEvaluation(parsed.data, result.output),
+      plan: applyDynamicEvaluation(
+        directorInput,
+        compileDirectorPlan(directorInput, output, references),
+      ),
       mode: 'ai',
-      agentRun: createAiAgentRun(runSeed()),
+      agentRun: createAiAgentRun(runSeed(), aiConfig.model, aiConfig.provider),
     });
   } catch (error) {
-    console.error('Director agent failed, using fallback.', error);
+    const safeError = error as { name?: string; statusCode?: number; isRetryable?: boolean };
+    console.error('Director agent failed, using fallback.', {
+      name: safeError?.name ?? 'UnknownError',
+      statusCode: safeError?.statusCode ?? null,
+      retryable: safeError?.isRetryable ?? false,
+    });
+    const fallback = createFallbackPlan(directorInput);
     return NextResponse.json({
-      plan: createFallbackPlan(parsed.data),
+      plan: applyDynamicEvaluation(
+        directorInput,
+        compileDirectorPlan(directorInput, fallback, references),
+      ),
       mode: 'offline',
       note: '模型暂时不可用，已切换到离线导演引擎，所有评分仍可继续使用。',
       agentRun: createOfflineAgentRun(runSeed(), 'model-error'),

@@ -9,18 +9,31 @@
 | AI Gateway | 配置密钥后支持 | 配置密钥后支持 | 配置密钥后支持 |
 | 工作区持久化 | Miniflare D1 | 浏览器本地保存 | D1 |
 | 素材上传 | Miniflare R2 | 暂未配置 | R2 |
+| 参考素材库 | Miniflare R2 + D1 元数据 | 界面可见，上传禁用 | R2 + D1 元数据 |
 
 ## 2. 环境变量
 
-项目只需要一个可选的服务器端变量：
+本地页面支持直接输入 DeepSeek Key。该 Key 验证通过后只保存在当前 Node 进程内存，关闭服务即清除，不需要写入环境文件。
+
+如果需要重启后仍生效，可以使用可选的服务器端变量：
 
 ```env
+DEEPSEEK_API_KEY=
 AI_GATEWAY_API_KEY=
 ```
+
+本地开发时把真实值写入 `.env.local`，不要写入 `.env.example`。`.env.local` 已被 Git 忽略，API Key 只在 `/api/director` 服务端模型调用中使用；`/api/ai/status` 只返回是否配置、提供方、模型名和配置来源，不返回密钥内容。
 
 - 未配置时使用离线导演引擎。
 - 不要使用 `NEXT_PUBLIC_` 前缀，避免密钥进入浏览器代码。
 - 不要把 `.env.local` 提交到 GitHub。
+
+### 本地密钥输入安全边界
+
+- `POST/DELETE /api/ai/status` 在生产环境直接拒绝，并只接受 loopback 地址的同源请求。
+- 提交后只向 DeepSeek 官方 `https://api.deepseek.com/models` 发起一次验证。
+- 验证成功后 Key 只保存在服务端内存保险箱，前端立即清空输入框。
+- 公开部署若需要模型能力，应在 Vercel 环境变量中配置服务方自己的 Key，不允许访客提交私人 Key。
 
 ## 3. 本地开发
 
@@ -61,6 +74,7 @@ VERCEL=1 npx next build
 
 - 工作区使用浏览器 `localStorage`，只在当前浏览器保存。
 - 素材上传按钮会被禁用，因为尚未配置对象存储。
+- 参考素材上传同样会被禁用；本地与 Cloudflare Sites 完整版可使用参考图一致性库。
 - 如需完整生成后素材闭环，应接入 Vercel Blob 或其他对象存储，并替换 `app/api/assets/route.ts` 的平台分支。
 
 ## 5. Cloudflare Sites 部署
@@ -84,8 +98,9 @@ npm run build
 2. 提交 Brief 后 `/api/director` 返回 `plan`、`mode` 和 `agentRun`。
 3. 无密钥时运行报告明确显示离线降级原因。
 4. 修改镜头后导出按钮被禁用，重新评测后恢复。
-5. Vercel 页面显示“浏览器本地保存”，素材上传不可用。
-6. 生产运行日志没有 5xx 或未处理异常。
+5. 启用参考素材后，所有镜头的图片与视频 Prompt 都包含对应一致性锁。
+6. Vercel 页面显示“浏览器本地保存”，素材上传不可用。
+7. 生产运行日志没有 5xx 或未处理异常。
 
 ## 7. 常见问题
 

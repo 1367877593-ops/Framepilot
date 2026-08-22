@@ -7,7 +7,7 @@
 
 面向 AIGC 短视频创作者的分镜导演 Agent：把模糊 Brief 转成可执行分镜、图片/视频 Prompt、生成前评测与真实结果复盘，在消耗视频额度前发现高风险镜头。
 
-> **当前状态：** P0 产品闭环已经完成。没有模型密钥时可使用可复现的离线导演引擎；配置 AI Gateway 后切换为真实模型生成。Vercel 演示版使用浏览器本地保存，真实素材上传需要额外配置对象存储。
+> **当前状态：** P0 产品闭环已经完成。没有模型密钥时可使用可复现的离线导演引擎；本地页面可安全接入 DeepSeek V4-Pro，服务器环境也可配置 AI Gateway。Vercel 演示版使用浏览器本地保存，真实素材上传需要额外配置对象存储。
 
 ## 在线体验
 
@@ -32,12 +32,13 @@ FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环
 | 阶段 | 用户操作 | 系统输出 | 产品价值 |
 | --- | --- | --- | --- |
 | 1. 创作 Brief | 输入主题、平台、时长、目标、受众和风格 | 标准化导演需求 | 减少需求遗漏 |
-| 2. 导演生成 | 启动 Agent | 创意切口、钩子、节奏结构、视觉规范和分镜 | 将模糊想法转为制作方案 |
-| 3. 生成前评测 | 查看硬规则与风险 | 动态评分、失败原因和修改建议 | 在消耗额度前发现问题 |
-| 4. 编辑与版本 | 修改镜头或 Prompt 并重新评测 | 分数变化、版本记录和一键恢复 | 证明每轮修改是否有效 |
-| 5. 平台适配 | 选择即梦、可灵或 Runway | 对应工具的图片/视频 Prompt | 减少跨平台重复整理 |
-| 6. 生成后复盘 | 上传结果并按维度评分 | 下一轮 Prompt、模型 A/B 与成本结论 | 用真实结果持续校准 |
-| 7. 制作交付 | 选择导出格式 | Markdown、CSV、JSON、SRT、TXT | 衔接生成与剪辑流程 |
+| 2. 参考素材 | 上传角色、商品、场景或风格参考图，确认不可变化特征 | 可复用一致性锁 | 降低跨镜头主体漂移 |
+| 3. 导演生成 | 启动 Agent | 创意切口、钩子、节奏结构、视觉规范和分镜 | 将模糊想法转为制作方案 |
+| 4. 生成前评测 | 查看硬规则与风险 | 动态评分、失败原因和修改建议 | 在消耗额度前发现问题 |
+| 5. 编辑与版本 | 修改镜头或 Prompt 并重新评测 | 分数变化、版本记录和一键恢复 | 证明每轮修改是否有效 |
+| 6. 平台适配 | 选择即梦、可灵或 Runway | 对应工具的图片/视频 Prompt | 减少跨平台重复整理 |
+| 7. 生成后复盘 | 上传结果并按维度评分 | 下一轮 Prompt、模型 A/B 与成本结论 | 用真实结果持续校准 |
+| 8. 制作交付 | 选择导出格式 | Markdown、CSV、JSON、SRT、TXT | 衔接生成与剪辑流程 |
 
 ## 已实现能力
 
@@ -47,6 +48,7 @@ FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环
 - 每个镜头分别生成画面、景别、动作、运镜、转场、旁白和生成方式。
 - 将静态首帧 Prompt 与动态视频 Prompt 分开，避免互相污染。
 - 建立主体、颜色、光线、画幅和空间关系的一致性锁。
+- 在模型输出后增加确定性 Prompt 编译层，只补齐景别、画幅、时长、运镜与稳定性等机械约束，并消除互斥运镜。
 
 ### 评测与迭代
 
@@ -61,6 +63,13 @@ FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环
 - 把低分维度转成下一轮约束，并一键写回镜头 Prompt。
 - 对同一镜头的不同模型比较平均分、可用率、成本、耗时和单个可用结果成本。
 
+### 参考素材与一致性
+
+- 保存最多 12 份角色、商品、场景或风格参考图，一次方案最多启用 4 份，避免 Prompt 过载。
+- 为每份素材记录由用户确认的外观描述与不可变化特征，不假装文本模型已经完成视觉识别。
+- 将启用规则同步到全部图片 Prompt、视频 Prompt 与 Style Bible，关闭后可清理旧规则。
+- 参考图文件存入 R2，结构化元数据随工作区保存，并进入 Markdown / JSON 制作包。
+
 ### 平台与交付
 
 - 提供即梦 / Seedance、可灵 Kling、Runway 三套 Prompt 工作流适配。
@@ -71,7 +80,8 @@ FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环
 
 | 模式 | 触发条件 | 方案来源 | 评测方式 |
 | --- | --- | --- | --- |
-| AI Agent | 服务器配置 `AI_GATEWAY_API_KEY` | `ToolLoopAgent` 调用真实模型生成结构化方案 | 独立规则引擎覆盖模型自评分 |
+| DeepSeek Agent | 本地内存 Key 或服务器配置 `DEEPSEEK_API_KEY` | `ToolLoopAgent` 直连 `deepseek-v4-pro` 生成结构化方案 | Prompt 编译器补齐机械约束后，由独立规则引擎覆盖模型自评分 |
+| AI Gateway Agent | 服务器配置 `AI_GATEWAY_API_KEY` | `ToolLoopAgent` 通过 Gateway 生成结构化方案 | 使用同一 Prompt 编译与独立评测流程 |
 | 离线导演引擎 | 无密钥或模型调用失败 | 可复现的镜头蓝图与动态参数拼装 | 使用同一套独立规则引擎 |
 
 页面中的“Agent 运行报告”会明确标记本次使用的引擎和降级原因，不会把模板输出伪装成模型分析。
@@ -92,13 +102,15 @@ FramePilot 将这三步串成一个可以演示、评测和迭代的产品闭环
 
 ```mermaid
 flowchart LR
-    A[创作 Brief] --> B[/api/director]
+    A[创作 Brief] --> R[参考素材与一致性锁]
+    R --> B[/api/director]
     B --> C{AI 可用?}
     C -->|是| D[ToolLoopAgent]
     C -->|否| E[离线导演引擎]
     D --> F[StoryboardPlan]
     E --> F
-    F --> G[独立规则评测]
+    F --> P[确定性 Prompt 编译]
+    P --> G[独立规则评测]
     G --> H[编辑与版本]
     H --> I[平台 Prompt 适配]
     H --> J[真实结果复盘]
@@ -119,14 +131,17 @@ flowchart LR
 | `app/api/director/` | 真实模型调用与离线降级 | 模型接入、结构化输出和容错 |
 | `app/api/workspace/` | 工作区保存接口 | D1 与浏览器本地保存的差异 |
 | `app/api/assets/` | 真实图片/视频素材接口 | R2 对象存储和素材绑定 |
+| `app/api/references/` | 参考图上传、读取与删除 | R2 文件边界和工作区隔离 |
 | `lib/storyboard.ts` | Brief、镜头与方案的 Zod Schema | 数据契约与结构化输出 |
 | `lib/director-agent.ts` | `ToolLoopAgent` 配置 | Agent 指令、模型与输出约束 |
+| `lib/compile-director-plan.ts` | 模型输出后的确定性 Prompt 编译 | 模型创意与生产规则如何分层 |
+| `lib/reference-library.ts` | 参考素材 Schema、角色类型与一致性约束 | 跨镜头一致性产品抽象 |
 | `lib/fallback-director.ts` | 可复现离线导演引擎 | 无 API Key Demo 与安全降级 |
 | `lib/evaluate-storyboard.ts` | 生成前动态评测 | 非模型自评分的确定性 Checker |
 | `lib/generation-review.ts` | 生成后评分、诊断和模型 A/B | 数据闭环与成本效率决策 |
 | `lib/prompt-adapters.ts` | 即梦、可灵、Runway Prompt 适配 | 多平台产品抽象 |
 | `lib/export-package.ts` | 五种制作交付格式 | 从产品结果衔接实际制作 |
-| `tests/` | 规则、Schema、导出、实验与存档测试 | 21 项可复现自动测试 |
+| `tests/` | 规则、Schema、导出、实验与存档测试 | 34 项可复现自动测试 |
 | `ARCHITECTURE.md` | 技术架构与设计取舍 | 为什么这样拆模块 |
 | `PRODUCT_BRIEF.md` | 用户问题、范围和成功指标 | AI 产品经理思考过程 |
 | `DEPLOYMENT.md` | 本地、Vercel 与 Cloudflare 部署说明 | 环境差异与上线边界 |
@@ -157,17 +172,21 @@ npm run dev
 
 ### 启用真实 AI Agent
 
-```bash
-cp .env.example .env.local
-```
+本地打开页面后，在 Brief 区点击“**接入 Key**”，直接输入 DeepSeek API Key。系统会先通过 DeepSeek 官方 `/models` 接口验证，然后只把 Key 保存在当前本地服务进程的内存中：
 
-在 `.env.local` 中填写：
+- 不写入 Git、项目文件或浏览器 `localStorage`；
+- 不在状态接口、错误信息或日志中返回 Key；
+- 只允许 `localhost` / `127.0.0.1` 同源页面提交；
+- 关闭本地开发服务后自动清除；
+- 线上 Vercel 页面不会开放私人 Key 输入接口。
+
+当前直连模型为 DeepSeek 官方 `deepseek-v4-pro`。如果希望重启后仍保留，也可以选择把服务器端变量写入本机 `.env.local`：
 
 ```env
-AI_GATEWAY_API_KEY=your_key_here
+DEEPSEEK_API_KEY=your_deepseek_key_here
 ```
 
-密钥只在服务器端读取，不应提交到 GitHub，也不要添加 `NEXT_PUBLIC_` 前缀。
+`.env.local` 已被 `.gitignore` 排除；不要添加 `NEXT_PUBLIC_` 前缀。
 
 ## 测试与构建
 
@@ -178,7 +197,11 @@ npm test
 npm run build
 ```
 
-当前测试覆盖：动态评测、评分修复、工作区 Schema、真实结果复盘、模型 A/B、Prompt 适配、制作包导出和 Agent 运行记录。
+当前测试覆盖：动态评测、Prompt 编译、参考素材继承、评分修复、密钥安全边界、工作区 Schema、真实结果复盘、模型 A/B、平台适配、制作包导出和 Agent 运行记录。
+
+### 真实链路验证
+
+使用同一份 15 秒咖啡杯 Brief 对比验证：优化前生成前可执行性为 72 分，加入字段验收清单与确定性 Prompt 编译后复评为 99 分，5 项硬规则全部通过。该结果只代表方案在生成前的结构与可执行性，不代表最终视频画质。
 
 ## 部署能力差异
 
@@ -199,7 +222,9 @@ npm run build
 - [x] P0：真实结果复盘、Prompt 回写、模型 A/B 和制作包导出
 - [x] P0：即梦、可灵、Runway Prompt 工作流适配
 - [x] P1：Agent 运行来源、处理阶段和降级原因可验证
-- [ ] P1：接入真实模型并记录调用成本、时延和失败率
+- [x] P1：接入 DeepSeek V4-Pro，并展示调用引擎、模型与时延
+- [x] P1：参考素材与一致性库，支持 R2 上传与全镜头 Prompt 继承
+- [ ] P1：记录 token、调用成本和失败率趋势
 - [ ] P1：为 Vercel 配置持久数据库与对象存储
 - [ ] P2：接入图片/视频模型 API，形成自动生成与回传任务
 - [ ] P2：建立真实样本集和 Prompt 回归评测

@@ -1,4 +1,5 @@
 import type { GenerationReview } from './generation-review';
+import { referenceRoleLabels, type ReferenceAsset } from './reference-library';
 import type { DirectorInput, StoryboardPlan } from './storyboard';
 
 export type ExportArtifact = {
@@ -27,7 +28,21 @@ export function sanitizeFilename(value: string) {
   return value.replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80) || 'FramePilot';
 }
 
-export function buildMarkdown(plan: StoryboardPlan) {
+function buildReferenceManifest(references: ReferenceAsset[]) {
+  const enabled = references.filter((reference) => reference.enabled);
+  if (enabled.length === 0) return [];
+  return [
+    '## 参考素材与一致性锁',
+    '',
+    ...enabled.flatMap((reference) => [
+      `- ${referenceRoleLabels[reference.role]}｜${reference.label}：${reference.description}`,
+      `  - 锁定：${reference.locks.join('、')}`,
+    ]),
+    '',
+  ];
+}
+
+export function buildMarkdown(plan: StoryboardPlan, references: ReferenceAsset[] = []) {
   return [
     `# ${plan.title}`,
     '',
@@ -37,6 +52,7 @@ export function buildMarkdown(plan: StoryboardPlan) {
     `开场钩子：${plan.hook}`,
     `生成前评分：${plan.evaluation.totalScore}/100`,
     '',
+    ...buildReferenceManifest(references),
     ...plan.shots.flatMap((shot, index) => [
       `## 镜头 ${index + 1}｜${shot.title}｜${shot.duration}秒`,
       '',
@@ -107,15 +123,17 @@ export function buildExportArtifacts({
   input,
   plan,
   reviews,
+  references = [],
 }: {
   input: DirectorInput;
   plan: StoryboardPlan;
   reviews: GenerationReview[];
+  references?: ReferenceAsset[];
 }): ExportArtifact[] {
   return [
-    { id: 'markdown', label: 'Markdown 制作单', extension: 'md', mimeType: 'text/markdown;charset=utf-8', content: buildMarkdown(plan) },
+    { id: 'markdown', label: 'Markdown 制作单', extension: 'md', mimeType: 'text/markdown;charset=utf-8', content: buildMarkdown(plan, references) },
     { id: 'csv', label: 'CSV 分镜表', extension: 'csv', mimeType: 'text/csv;charset=utf-8', content: buildStoryboardCsv(plan) },
-    { id: 'json', label: 'JSON 项目数据', extension: 'json', mimeType: 'application/json;charset=utf-8', content: JSON.stringify({ exportedAt: new Date().toISOString(), input, plan, generationReviews: reviews }, null, 2) },
+    { id: 'json', label: 'JSON 项目数据', extension: 'json', mimeType: 'application/json;charset=utf-8', content: JSON.stringify({ exportedAt: new Date().toISOString(), input, plan, referenceAssets: references, generationReviews: reviews }, null, 2) },
     { id: 'srt', label: 'SRT 旁白字幕', extension: 'srt', mimeType: 'application/x-subrip;charset=utf-8', content: buildVoiceoverSrt(plan) },
     { id: 'prompts', label: 'TXT Prompt 包', extension: 'txt', mimeType: 'text/plain;charset=utf-8', content: buildPromptText(plan) },
   ];

@@ -1,17 +1,28 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useState } from 'react';
+import { ApiKeySetup, type AiStatus } from './components/api-key-setup';
 import { GenerationReviewPanel } from './components/generation-review-panel';
 import { PromptAdapterPanel } from './components/prompt-adapter-panel';
 import { AgentRunPanel } from './components/agent-run-panel';
 import type { AgentRun } from '../lib/agent-run';
+import { compileDirectorPlan } from '../lib/compile-director-plan';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
 import { buildExportArtifacts, sanitizeFilename, type ExportArtifact } from '../lib/export-package';
 import type { GenerationReview } from '../lib/generation-review';
+import {
+  toReferenceContexts,
+  type ReferenceAsset,
+} from '../lib/reference-library';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
-type ViewTab = 'overview' | 'shots' | 'evaluation' | 'history' | 'results' | 'adapters';
+const ReferenceLibraryPanel = dynamic(() =>
+  import('./components/reference-library-panel').then((module) => module.ReferenceLibraryPanel),
+);
+
+type ViewTab = 'overview' | 'references' | 'shots' | 'evaluation' | 'history' | 'results' | 'adapters';
 type EditableShotField =
   | 'duration'
   | 'visual'
@@ -38,9 +49,9 @@ type WorkspaceResponse = {
   payload?: WorkspacePayload;
   error?: string;
 };
-
 const workspaceIdStorageKey = 'framepilot-workspace-id';
 const localWorkspaceStorageKey = (id: string) => `framepilot-workspace-${id}`;
+const currentOfflineNote = '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。';
 
 const initialInput: DirectorInput = {
   idea: '为一家新中式咖啡店制作一条 20 秒的小红书短片，希望安静、治愈、有电影感。',
@@ -53,11 +64,12 @@ const initialInput: DirectorInput = {
 
 const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'overview', label: '创意概要', step: '01' },
-  { id: 'shots', label: '分镜与 Prompt', step: '02' },
-  { id: 'evaluation', label: '生成前评测', step: '03' },
-  { id: 'history', label: '版本记录', step: '04' },
-  { id: 'results', label: '生成复盘', step: '05' },
-  { id: 'adapters', label: '平台适配', step: '06' },
+  { id: 'references', label: '参考素材', step: '02' },
+  { id: 'shots', label: '分镜与 Prompt', step: '03' },
+  { id: 'evaluation', label: '生成前评测', step: '04' },
+  { id: 'history', label: '版本记录', step: '05' },
+  { id: 'results', label: '生成复盘', step: '06' },
+  { id: 'adapters', label: '平台适配', step: '07' },
 ];
 
 const editableShotFields: EditableShotField[] = [
@@ -385,6 +397,7 @@ export default function Home() {
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [saveBackend, setSaveBackend] = useState<'cloud' | 'browser'>('cloud');
   const [generationReviews, setGenerationReviews] = useState<GenerationReview[]>([]);
+  const [referenceAssets, setReferenceAssets] = useState<ReferenceAsset[]>([]);
   const [lastAgentRun, setLastAgentRun] = useState<AgentRun | null>(null);
   const [tab, setTab] = useState<ViewTab>('overview');
   const [selectedShot, setSelectedShot] = useState<string | null>(null);
@@ -394,9 +407,23 @@ export default function Home() {
   const [note, setNote] = useState('');
   const [toast, setToast] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   const totalDuration = useMemo(() => plan?.shots.reduce((sum, shot) => sum + shot.duration, 0) ?? 0, [plan]);
   const evaluationStale = dirtyShotIds.length > 0;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/ai/status', { signal: controller.signal, cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('AI 配置状态读取失败。');
+        setAiStatus((await response.json()) as AiStatus);
+      })
+      .catch((caught) => {
+        if (!controller.signal.aborted) console.error(caught);
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -427,8 +454,9 @@ export default function Home() {
           setVersions(restored.versions);
           setActiveVersionId(restored.activeVersionId);
           setMode(restored.mode);
-          setNote(restored.note);
+          setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
           setGenerationReviews(restored.generationReviews ?? []);
+          setReferenceAssets(restored.referenceAssets ?? []);
           setLastAgentRun(restored.lastAgentRun ?? null);
           setSelectedShot(restored.plan?.shots[0]?.id ?? null);
           setSaveStatus('saved');
@@ -448,8 +476,9 @@ export default function Home() {
         setVersions(restored.versions);
         setActiveVersionId(restored.activeVersionId);
         setMode(restored.mode);
-        setNote(restored.note);
+        setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
         setGenerationReviews(restored.generationReviews);
+        setReferenceAssets(restored.referenceAssets);
         setLastAgentRun(restored.lastAgentRun);
         setSelectedShot(restored.plan?.shots[0]?.id ?? null);
         setTab('overview');
@@ -476,7 +505,7 @@ export default function Home() {
     if (!workspaceReady || !workspaceId) return;
     const controller = new AbortController();
     const payload: WorkspacePayload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       form,
       plan,
       evaluationInput,
@@ -486,6 +515,7 @@ export default function Home() {
       note,
       generationReviews,
       lastAgentRun,
+      referenceAssets,
     };
 
     const timer = window.setTimeout(async () => {
@@ -517,18 +547,19 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, mode, note, plan, versions, workspaceId, workspaceReady]);
+  }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, mode, note, plan, referenceAssets, versions, workspaceId, workspaceReady]);
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
   const generate = async () => {
     const requestInput = { ...form };
+    const references = toReferenceContexts(referenceAssets);
     setLoading(true);
     setError('');
     setTab('overview');
     const started = Date.now();
     try {
-      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestInput) });
+      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references }) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
       if (!data.plan || !data.mode || !data.agentRun) throw new Error('Agent 返回了不完整的分镜方案。');
@@ -610,6 +641,54 @@ export default function Home() {
     );
   };
 
+  const addReferenceAsset = (reference: ReferenceAsset) => {
+    setReferenceAssets((current) => [...current, reference].slice(-12));
+    setToast(reference.enabled ? '参考图已保存，并默认启用一致性继承' : '参考图已保存；当前已启用 4 份，请先关闭一份再启用');
+    window.setTimeout(() => setToast(''), 2200);
+  };
+
+  const toggleReferenceAsset = (id: string, enabled: boolean) => {
+    setReferenceAssets((current) =>
+      current.map((reference) => reference.id === id ? { ...reference, enabled } : reference),
+    );
+  };
+
+  const removeReferenceAsset = (id: string) => {
+    setReferenceAssets((current) => current.filter((reference) => reference.id !== id));
+    setToast('参考素材已删除；如需清理现有 Prompt，请重新同步参考规则');
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const applyReferencesToCurrentPlan = () => {
+    if (!plan) return;
+    const previousScore = plan.evaluation.totalScore;
+    const compiled = compileDirectorPlan(
+      evaluationInput,
+      plan,
+      toReferenceContexts(referenceAssets),
+    );
+    const evaluatedPlan = applyDynamicEvaluation(evaluationInput, compiled);
+    const nextNumber = (versions[versions.length - 1]?.number ?? 0) + 1;
+    const nextVersion = createPlanVersion(
+      evaluatedPlan,
+      nextNumber,
+      'reevaluation',
+      evaluatedPlan.shots.length,
+    );
+    setPlan(evaluatedPlan);
+    setDirtyShotIds([]);
+    setLastEvaluationChange({
+      before: previousScore,
+      after: evaluatedPlan.evaluation.totalScore,
+      editedShots: evaluatedPlan.shots.length,
+    });
+    setVersions((current) => [...current, nextVersion].slice(-MAX_WORKSPACE_VERSIONS));
+    setActiveVersionId(nextVersion.id);
+    setTab('shots');
+    setToast(`已把 ${toReferenceContexts(referenceAssets).length} 份参考规则同步到全部镜头`);
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
   const applyReviewPrompt = (
     shotId: string,
     field: 'imagePrompt' | 'videoPrompt',
@@ -642,7 +721,7 @@ export default function Home() {
   };
 
   const exportArtifacts = plan
-    ? buildExportArtifacts({ input: evaluationInput, plan, reviews: generationReviews })
+    ? buildExportArtifacts({ input: evaluationInput, plan, reviews: generationReviews, references: referenceAssets })
     : [];
 
   return (
@@ -650,7 +729,7 @@ export default function Home() {
       <header className="sticky top-0 z-30 border-b border-black/8 bg-[#f5f4ef]/92 px-5 py-3 backdrop-blur-xl md:px-8">
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
           <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
-          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : saveBackend === 'browser' ? '浏览器本地保存' : '工作区已保存'}</span>{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
+          <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : saveBackend === 'browser' ? '浏览器本地保存' : '工作区已保存'}</span>{aiStatus && <span title={`${aiStatus.provider} · ${aiStatus.model}`} className={`rounded-full px-3 py-1.5 text-[11px] ${aiStatus.configured ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#fff0e7] text-[#a44d28]'}`}>{aiStatus.configured ? '大模型已接入' : '待配置本地 API Key'}</span>}{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
           <div className="relative"><button onClick={() => setExportOpen((current) => !current)} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} aria-expanded={exportOpen} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作包 ▾</button>{exportOpen && <div className="absolute right-0 top-11 z-50 w-52 overflow-hidden rounded-2xl border border-black/10 bg-white p-2 shadow-2xl">{exportArtifacts.map((artifact) => <button key={artifact.id} onClick={() => exportPlan(artifact)} className="block w-full rounded-xl px-3 py-2.5 text-left text-xs text-black/60 transition hover:bg-[#edf3ef] hover:text-[#1f4f45]">{artifact.label}<span className="float-right text-[9px] uppercase text-black/30">.{artifact.extension}</span></button>)}</div>}</div>
         </div>
       </header>
@@ -659,6 +738,7 @@ export default function Home() {
         <aside className="self-start rounded-[24px] border border-black/8 bg-white p-5 shadow-[0_18px_50px_rgba(45,43,35,0.05)] xl:sticky xl:top-[88px]">
           <div className="flex items-start justify-between gap-4"><div><p className="text-[11px] font-semibold uppercase tracking-[0.13em] text-[#c4663d]">创作 Brief</p><h1 className="mt-2 text-2xl font-semibold tracking-[-0.045em]">把想法交给导演 Agent</h1></div><span className="rounded-full bg-[#edf3ef] px-2.5 py-1 text-[10px] font-medium text-[#1f4f45]">MVP</span></div>
           <p className="mt-2 text-xs leading-5 text-black/42">先验证脚本、镜头和 Prompt 是否可执行，再决定把额度花在哪些镜头上。</p>
+          {aiStatus && <ApiKeySetup status={aiStatus} onStatusChange={setAiStatus} />}
 
           <label className="mt-5 block"><FieldLabel>你想拍什么？</FieldLabel><textarea value={form.idea} onChange={(event) => updateForm('idea', event.target.value)} className="min-h-32 w-full resize-y rounded-2xl border border-black/10 bg-[#faf9f6] p-4 text-sm leading-6 outline-none transition focus:border-[#1f4f45]/50 focus:ring-4 focus:ring-[#1f4f45]/8" /></label>
           <div className="mt-4 grid grid-cols-2 gap-3"><SelectField label="发布平台" value={form.platform} options={['小红书', '抖音', 'TikTok']} onChange={(value) => updateForm('platform', value as DirectorInput['platform'])} /><SelectField label="目标时长" value={`${form.duration} 秒`} options={['15 秒', '20 秒', '30 秒']} onChange={(value) => updateForm('duration', Number(value.replace(' 秒', '')))} /></div>
@@ -680,6 +760,7 @@ export default function Home() {
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
+                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} uploadsEnabled={saveBackend === 'cloud'} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={applyReferencesToCurrentPlan} />}
                 {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}

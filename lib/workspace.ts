@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AgentRunSchema } from './agent-run';
 import { GenerationReviewSchema } from './generation-review';
+import { ReferenceLibrarySchema } from './reference-library';
 import { DirectorInputSchema, StoryboardPlanSchema } from './storyboard';
 
 export const MAX_WORKSPACE_VERSIONS = 20;
@@ -39,13 +40,37 @@ const WorkspacePayloadV2Schema = z.object({
   lastAgentRun: AgentRunSchema.nullable().default(null),
 });
 
+const WorkspacePayloadV3Schema = z.object({
+  schemaVersion: z.literal(3),
+  form: DirectorInputSchema,
+  plan: StoryboardPlanSchema.nullable(),
+  evaluationInput: DirectorInputSchema,
+  versions: z.array(PlanVersionSchema).max(MAX_WORKSPACE_VERSIONS),
+  activeVersionId: z.string().nullable(),
+  mode: z.enum(['offline', 'ai']).nullable(),
+  note: z.string().max(500),
+  generationReviews: z.array(GenerationReviewSchema).max(50),
+  lastAgentRun: AgentRunSchema.nullable().default(null),
+  referenceAssets: ReferenceLibrarySchema,
+});
+
 export const WorkspacePayloadSchema = z
-  .union([WorkspacePayloadV2Schema, WorkspacePayloadV1Schema])
-  .transform((payload) =>
-    payload.schemaVersion === 1
-      ? { ...payload, schemaVersion: 2 as const, generationReviews: [], lastAgentRun: null }
-      : payload,
-  );
+  .union([WorkspacePayloadV3Schema, WorkspacePayloadV2Schema, WorkspacePayloadV1Schema])
+  .transform((payload) => {
+    if (payload.schemaVersion === 1) {
+      return {
+        ...payload,
+        schemaVersion: 3 as const,
+        generationReviews: [],
+        lastAgentRun: null,
+        referenceAssets: [],
+      };
+    }
+    if (payload.schemaVersion === 2) {
+      return { ...payload, schemaVersion: 3 as const, referenceAssets: [] };
+    }
+    return payload;
+  });
 
 export const WorkspaceSaveSchema = z.object({
   id: WorkspaceIdSchema,

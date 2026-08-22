@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { compileDirectorPlan } from '../lib/compile-director-plan';
+import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
+import { createFallbackPlan } from '../lib/fallback-director';
+import type { DirectorInput } from '../lib/storyboard';
+import type { ReferenceContext } from '../lib/reference-library';
+
+const input: DirectorInput = {
+  idea: '为一款便携咖啡杯制作通勤场景短片，突出防漏和保温体验',
+  platform: '小红书',
+  duration: 15,
+  goal: '种草转化',
+  audience: '22到32岁的都市通勤者',
+  style: '自然生活感，低饱和电影光影',
+};
+
+test('编译层只补齐机械约束并保留模型创意内容', () => {
+  const draft = createFallbackPlan(input);
+  draft.logline = '用通勤中的一个小意外证明杯子的可靠性';
+  draft.audienceInsight = '观众更相信可观察的使用证据';
+  draft.styleBible.consistencyLocks = [];
+  draft.shots[0].imagePrompt = '便携咖啡杯倒放在通勤包内，杯盖朝下，手机和钥匙在旁边';
+  draft.shots[0].videoPrompt = '人物轻轻晃动身体，杯身留在包内';
+  draft.shots[0].negativePrompt = '';
+
+  const compiled = compileDirectorPlan(input, draft);
+  const first = compiled.shots[0];
+
+  assert.match(compiled.logline, /15秒/);
+  assert.match(compiled.audienceInsight, /小红书/);
+  assert.match(compiled.audienceInsight, /种草转化/);
+  assert.match(compiled.audienceInsight, /22到32岁的都市通勤者/);
+  assert.ok(compiled.styleBible.consistencyLocks.length >= 3);
+  assert.match(first.imagePrompt, /远景|全景|中景|近景|特写|构图|景别/);
+  assert.match(first.imagePrompt, /自然生活感，低饱和电影光影/);
+  assert.match(first.imagePrompt, /9:16竖屏/);
+  assert.match(first.videoPrompt, /15秒|\d+秒/);
+  assert.match(first.videoPrompt, /摄像机|镜头|推进|固定|跟随|环绕|拉远/);
+  assert.match(first.videoPrompt, /保持|稳定|不变|一致|不新增/);
+  assert.ok(first.negativePrompt.length >= 12);
+  assert.equal(first.visual, draft.shots[0].visual);
+  assert.equal(first.action, draft.shots[0].action);
+});
+
+test('编译后的完整 Prompt 可以通过静态动态分离硬检查', () => {
+  const draft = createFallbackPlan(input);
+  for (const shot of draft.shots) {
+    shot.imagePrompt = `${shot.visual}，${shot.framing}`;
+    shot.videoPrompt = shot.action;
+    shot.negativePrompt = '';
+  }
+
+  const evaluated = applyDynamicEvaluation(input, compileDirectorPlan(input, draft));
+  const promptCheck = evaluated.evaluation.hardChecks.find(
+    (check) => check.label === '静态/动态 Prompt 分离',
+  );
+
+  assert.equal(promptCheck?.passed, true);
+});
+
+test('编译层消除固定机位与移动运镜的机械冲突', () => {
+  const draft = createFallbackPlan(input);
+  draft.shots[0].camera = '固定机位，轻微弧线环绕';
+  draft.shots[0].videoPrompt = '杯身雾气显现，镜头固定轻微弧线环绕，持续3秒，保持主体、场景、光线不变，不新增物体';
+
+  const compiled = compileDirectorPlan(input, draft);
+  const evaluated = applyDynamicEvaluation(input, compiled);
+  const cameraCheck = evaluated.evaluation.hardChecks.find(
+    (check) => check.label === '无冲突运镜',
+  );
+
+  assert.equal(compiled.shots[0].camera, '轻微弧线环绕');
+  assert.doesNotMatch(compiled.shots[0].videoPrompt, /固定/);
+  assert.equal(cameraCheck?.passed, true);
+});
+
+test('启用参考素材后所有镜头继承一致性规则，关闭后可以清理', () => {
+  const draft = createFallbackPlan(input);
+  const references: ReferenceContext[] = [{
+    label: '砖红保温杯正面',
+    role: 'product',
+    description: '哑光砖红杯身，黑色圆形杯盖，无品牌文字',
+    locks: ['杯身砖红色', '杯盖黑色', '圆柱比例不变'],
+  }];
+
+  const compiled = compileDirectorPlan(input, draft, references);
+  assert.ok(compiled.shots.every((shot) => shot.imagePrompt.includes('【参考素材一致性】')));
+  assert.ok(compiled.shots.every((shot) => shot.videoPrompt.includes('砖红保温杯正面')));
+  assert.ok(compiled.styleBible.consistencyLocks.includes('商品参考：砖红保温杯正面'));
+
+  const cleared = compileDirectorPlan(input, compiled, []);
+  assert.ok(cleared.shots.every((shot) => !shot.imagePrompt.includes('【参考素材一致性】')));
+  assert.ok(cleared.shots.every((shot) => !shot.videoPrompt.includes('【参考素材一致性】')));
+  assert.ok(cleared.styleBible.consistencyLocks.every((lock) => !lock.startsWith('商品参考：')));
+});
