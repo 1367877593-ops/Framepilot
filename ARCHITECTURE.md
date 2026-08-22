@@ -54,6 +54,7 @@ sequenceDiagram
 | Prompt 适配 | `lib/prompt-adapters.ts` | 生成即梦、可灵和 Runway 工作流版本 |
 | 制作包导出 | `lib/export-package.ts` | 生成 Markdown、CSV、JSON、SRT 和 TXT |
 | 工作区契约 | `lib/workspace.ts` | 版本、复盘记录和 AgentRun 的存档 Schema |
+| 项目索引 | `lib/projects.ts` | 多方案的列表、当前项目、迁移与删除清理 |
 | 素材接口 | `app/api/assets/route.ts` | 校验并保存真实图片或视频 |
 | 参考素材库 | `lib/reference-library.ts`、`app/api/references/route.ts` | 保存参考图元数据、限制启用数量并隔离 R2 文件路径 |
 | 素材类型契约 | `lib/asset-types.ts` | 类型与体积的唯一事实来源，客户端与服务端共用 |
@@ -103,6 +104,8 @@ sequenceDiagram
 | --- | --- | --- |
 | Cloudflare Sites | D1 | R2 |
 | Vercel Demo | 浏览器 `localStorage` | 浏览器 `IndexedDB` |
+
+工作区以 id 为主键，因此多方案不需要改动服务端：D1 表天然按 id 隔离，浏览器模式则按 id 分键存储。客户端另存一份项目索引，记录方案列表与当前方案。
 | 本地开发 | Miniflare D1 | Miniflare R2 |
 
 Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自动切换为浏览器本地保存，并在页面顶部明确展示。
@@ -117,6 +120,8 @@ Vercel 在工作区接口返回 `501 + storage: browser` 后，客户端会自�
 - 本地素材读不到（换设备或清理浏览数据）：说明原因而不是显示裂图。
 - 浏览器存储配额超限：提示先删除素材而不是静默失败。
 - 工作区数据不合法：拒绝读取，避免错误状态污染页面。
+- 项目索引损坏或当前方案不在列表中：Schema 直接拒绝并重建索引，不让坏数据卡住启动。
+- 切换方案：先停止自动保存再切换 id，并整体替换全部状态，避免上一个方案的内容漏进下一个。
 
 ## 9. 测试策略
 
