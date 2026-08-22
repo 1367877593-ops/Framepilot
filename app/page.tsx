@@ -7,6 +7,16 @@ import { GenerationReviewPanel } from './components/generation-review-panel';
 import { PromptAdapterPanel } from './components/prompt-adapter-panel';
 import { AgentRunPanel } from './components/agent-run-panel';
 import { CompileReportPanel } from './components/compile-report-panel';
+import { ShotTimingBar } from './components/shot-timing-bar';
+import {
+  MAX_SHOT_COUNT,
+  MIN_SHOT_COUNT,
+  createShotId,
+  durationGap,
+  rebalanceDurations,
+  splitActionInTwo,
+  splitDurationInTwo,
+} from '../lib/shot-timing';
 import type { AgentRun } from '../lib/agent-run';
 import {
   buildCompileReport,
@@ -256,6 +266,12 @@ function ShotCard({
   onSelect,
   onChange,
   onCopy,
+  onSplit,
+  onDuplicate,
+  onRemove,
+  canSplit,
+  canAdd,
+  canRemove,
   evaluationStale,
 }: {
   shot: Shot;
@@ -264,6 +280,12 @@ function ShotCard({
   onSelect: () => void;
   onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
+  onSplit: () => void;
+  onDuplicate: () => void;
+  onRemove: () => void;
+  canSplit: boolean;
+  canAdd: boolean;
+  canRemove: boolean;
   evaluationStale: boolean;
 }) {
   return (
@@ -298,6 +320,34 @@ function ShotCard({
           </div>
           <label className="mt-4 block rounded-xl border border-black/7 bg-white px-4 py-3"><FieldLabel>负面约束 · 可编辑</FieldLabel><textarea value={shot.negativePrompt} onChange={(event) => onChange('negativePrompt', event.target.value)} className="min-h-16 w-full resize-y bg-transparent text-xs leading-5 text-black/50 outline-none" /></label>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/7 pt-4">
+            <span className="mr-1 text-[11px] text-black/35">镜头操作</span>
+            <button
+              onClick={onSplit}
+              disabled={!canSplit || !canAdd}
+              title={!canAdd ? `最多 ${MAX_SHOT_COUNT} 个镜头` : !canSplit ? '镜头短于 2 秒，拆开后不足 1 秒' : '把动作链和时长对半拆成两个镜头，总时长不变'}
+              className="rounded-xl border border-black/10 bg-white px-3 py-2 text-[11px] font-semibold text-[#1f4f45] transition hover:border-[#1f4f45]/30 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              拆分为两个镜头
+            </button>
+            <button
+              onClick={onDuplicate}
+              disabled={!canAdd}
+              title={!canAdd ? `最多 ${MAX_SHOT_COUNT} 个镜头` : '复制这个镜头，时长交给自动补齐重新分配'}
+              className="rounded-xl border border-black/10 bg-white px-3 py-2 text-[11px] font-semibold text-black/55 transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              复制镜头
+            </button>
+            <button
+              onClick={onRemove}
+              disabled={!canRemove}
+              title={!canRemove ? `至少保留 ${MIN_SHOT_COUNT} 个镜头` : '删除这个镜头，剩余时长可用自动补齐修复'}
+              className="rounded-xl border border-[#c4663d]/20 bg-white px-3 py-2 text-[11px] font-semibold text-[#a44d28] transition hover:border-[#c4663d]/45 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              删除镜头
+            </button>
+          </div>
         </div>
       )}
     </article>
@@ -309,6 +359,8 @@ function Evaluation({
   evaluationStale,
   onReevaluate,
   onRepair,
+  onRebalance,
+  targetDuration,
   lastChange,
   compileReport,
   onOpenResults,
@@ -317,6 +369,8 @@ function Evaluation({
   evaluationStale: boolean;
   onReevaluate: () => void;
   onRepair: () => void;
+  onRebalance: () => void;
+  targetDuration: number;
   lastChange: EvaluationChange | null;
   compileReport: CompileReport | null;
   onOpenResults: () => void;
@@ -342,6 +396,10 @@ function Evaluation({
         <div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1f4f45]">评分维度</p><div className="mt-5 space-y-4">{plan.evaluation.dimensions.map((dimension) => <div key={dimension.name}><div className="flex justify-between text-xs"><span className="text-black/55">{dimension.name}</span><span className="font-semibold">{dimension.score} / {dimension.max}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-[#ece9e2]"><div className="h-full rounded-full bg-[#1f4f45]" style={{ width: `${(dimension.score / dimension.max) * 100}%` }} /></div></div>)}</div></div>
         <div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1f4f45]">硬规则检查</p><div className="mt-5 space-y-3">{plan.evaluation.hardChecks.map((check) => <div key={check.label} className="flex gap-3 rounded-xl bg-[#faf9f6] p-3"><span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] ${check.passed ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#fff0e7] text-[#a44d28]'}`}>{check.passed ? '✓' : '!'}</span><div><p className="text-xs font-semibold">{check.label}</p><p className="mt-1 text-[11px] leading-5 text-black/45">{check.detail}</p></div></div>)}</div></div>
       </section>
+
+      {durationGap(plan.shots, targetDuration) !== 0 && (
+        <ShotTimingBar shots={plan.shots} target={targetDuration} onRebalance={onRebalance} />
+      )}
 
       {failedChecks > 0 && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#1f4f45]/15 bg-[#edf3ef] px-5 py-4">
@@ -411,6 +469,8 @@ export default function Home() {
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
   const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
   const [dirtyShotIds, setDirtyShotIds] = useState<string[]>([]);
+  // 增删镜头改变的是方案结构而不是某个镜头内容，需要单独标记评分已过期。
+  const [structureDirty, setStructureDirty] = useState(false);
   const [lastEvaluationChange, setLastEvaluationChange] = useState<EvaluationChange | null>(null);
   const [versions, setVersions] = useState<PlanVersion[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
@@ -434,7 +494,7 @@ export default function Home() {
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   const totalDuration = useMemo(() => plan?.shots.reduce((sum, shot) => sum + shot.duration, 0) ?? 0, [plan]);
-  const evaluationStale = dirtyShotIds.length > 0;
+  const evaluationStale = dirtyShotIds.length > 0 || structureDirty;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -593,6 +653,7 @@ export default function Home() {
       setPlan(data.plan);
       setEvaluationInput(requestInput);
       setDirtyShotIds([]);
+      setStructureDirty(false);
       setLastEvaluationChange(null);
       const initialVersion = createPlanVersion(data.plan, 1, 'initial');
       setVersions([initialVersion]);
@@ -618,6 +679,89 @@ export default function Home() {
     setLastCompileReport(null);
   };
 
+  /** 增删镜头统一走这里：替换镜头数组，标记结构已变，并让编译报告失效。 */
+  const applyShotStructureChange = (
+    nextShots: Shot[],
+    options: { select?: string | null; toast: string },
+  ) => {
+    setPlan((current) => (current ? { ...current, shots: nextShots } : current));
+    setStructureDirty(true);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    if (options.select !== undefined) setSelectedShot(options.select);
+    setToast(options.toast);
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const splitShot = (id: string) => {
+    if (!plan) return;
+    const index = plan.shots.findIndex((shot) => shot.id === id);
+    const shot = plan.shots[index];
+    if (!shot || plan.shots.length >= MAX_SHOT_COUNT) return;
+    const split = splitDurationInTwo(shot.duration);
+    if (!split) return;
+
+    const [firstAction, secondAction] = splitActionInTwo(shot.action);
+    const secondId = createShotId(plan.shots);
+    const first: Shot = { ...shot, duration: split[0], action: firstAction, title: `${shot.title}（上）` };
+    const second: Shot = {
+      ...shot,
+      id: secondId,
+      duration: split[1],
+      action: secondAction,
+      title: `${shot.title}（下）`,
+    };
+
+    applyShotStructureChange(
+      [...plan.shots.slice(0, index), first, second, ...plan.shots.slice(index + 1)],
+      {
+        select: secondId,
+        toast: secondAction
+          ? '已拆成两个镜头，总时长不变，请分别检查动作与 Prompt'
+          : '已拆成两个镜头，总时长不变；后一个镜头的动作需要你补写',
+      },
+    );
+  };
+
+  const duplicateShot = (id: string) => {
+    if (!plan) return;
+    const index = plan.shots.findIndex((shot) => shot.id === id);
+    const shot = plan.shots[index];
+    if (!shot || plan.shots.length >= MAX_SHOT_COUNT) return;
+    const copyId = createShotId(plan.shots);
+    const copy: Shot = { ...shot, id: copyId, title: `${shot.title}（副本）` };
+
+    applyShotStructureChange(
+      [...plan.shots.slice(0, index + 1), copy, ...plan.shots.slice(index + 1)],
+      { select: copyId, toast: '镜头已复制，总时长超出部分可用自动补齐重新分配' },
+    );
+  };
+
+  const removeShot = (id: string) => {
+    if (!plan || plan.shots.length <= MIN_SHOT_COUNT) return;
+    const nextShots = plan.shots.filter((shot) => shot.id !== id);
+    setDirtyShotIds((current) => current.filter((shotId) => shotId !== id));
+    applyShotStructureChange(nextShots, {
+      select: nextShots[0]?.id ?? null,
+      toast: '镜头已删除，剩余时长缺口可用自动补齐修复',
+    });
+  };
+
+  const rebalanceShotDurations = () => {
+    if (!plan) return;
+    const balanced = rebalanceDurations(plan.shots, evaluationInput.duration);
+    if (!balanced) return;
+    const changed = balanced.filter((shot, index) => shot.duration !== plan.shots[index].duration);
+    setPlan({ ...plan, shots: balanced });
+    setDirtyShotIds((current) => [
+      ...new Set([...current, ...changed.map((shot) => shot.id)]),
+    ]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    setToast(`已按节奏比例调整 ${changed.length} 个镜头，总时长回到 ${evaluationInput.duration} 秒`);
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
   const reevaluate = () => {
     if (!plan || !evaluationStale) {
       setTab('evaluation');
@@ -630,6 +774,7 @@ export default function Home() {
     const nextVersion = createPlanVersion(evaluatedPlan, nextNumber, 'reevaluation', editedShots);
     setPlan(evaluatedPlan);
     setDirtyShotIds([]);
+    setStructureDirty(false);
     setLastEvaluationChange({
       before: previousScore,
       after: evaluatedPlan.evaluation.totalScore,
@@ -647,6 +792,7 @@ export default function Home() {
   const restoreVersion = (version: PlanVersion) => {
     setPlan(structuredClone(version.plan));
     setDirtyShotIds([]);
+    setStructureDirty(false);
     setLastEvaluationChange(null);
     setActiveVersionId(version.id);
     setTab('overview');
@@ -713,6 +859,7 @@ export default function Home() {
 
     setPlan(evaluatedPlan);
     setDirtyShotIds([]);
+    setStructureDirty(false);
     setLastCompileReport(report);
     setLastEvaluationChange({
       before: previousScore,
@@ -819,8 +966,8 @@ export default function Home() {
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
                 {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} uploadsEnabled={saveBackend === 'cloud'} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
-                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} uploadsEnabled={saveBackend === 'cloud'} />}
                 {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
