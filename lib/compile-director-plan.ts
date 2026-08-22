@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { applyDynamicEvaluation } from './evaluate-storyboard';
+import { REFERENCE_BLOCK, stripBlock } from './prompt-blocks';
 import type { DirectorInput, StoryboardPlan } from './storyboard';
 import {
   buildReferenceConstraint,
@@ -58,7 +59,7 @@ function appendSentence(value: string, addition: string) {
 }
 
 function stripReferenceConstraint(value: string) {
-  return value.replace(/[。；;\s]*【参考素材一致性】[\s\S]*$/, '').trim();
+  return stripBlock(value, REFERENCE_BLOCK);
 }
 
 /** 收集编译过程中的每一次修补，并统计机械约束的自主达标情况。 */
@@ -133,7 +134,7 @@ function compileImagePrompt(
   if (!hasAspect) additions.push('9:16竖屏');
 
   if (referenceConstraint) {
-    additions.push(`【参考素材一致性】${referenceConstraint}`);
+    additions.push(`${REFERENCE_BLOCK}${referenceConstraint}`);
     collector.reference({ scope, shotId: shot.id, field, change: '注入参考素材一致性规则' });
   }
 
@@ -202,7 +203,7 @@ function compileVideoPrompt(
   }
 
   if (referenceConstraint) {
-    additions.push(`【参考素材一致性】全程继承${referenceConstraint}`);
+    additions.push(`${REFERENCE_BLOCK}全程继承${referenceConstraint}`);
     collector.reference({ scope, shotId: shot.id, field, change: '注入参考素材一致性规则' });
   }
 

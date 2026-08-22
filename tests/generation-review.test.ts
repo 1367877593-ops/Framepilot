@@ -188,3 +188,53 @@ test('没有模型达到可用线时优先继续优化质量最高者', () => {
   assert.equal(comparison.recommendedModel, '即梦');
   assert.match(comparison.decision, /没有模型达到 80 分/);
 });
+
+test('样本不足时不下 A/B 结论，只给方向参考', () => {
+  const comparison = compareModelExperiments([
+    createReview('即梦', [5, 5, 5], 4, 60),
+    createReview('可灵', [2, 2, 2], 1, 40),
+  ], 'shot-1');
+
+  assert.equal(comparison.confident, false);
+  assert.equal(comparison.qualityWinner, '即梦', '仍给出方向性领先者');
+  assert.deepEqual(comparison.sampleGaps, [
+    { model: '即梦', missing: 2 },
+    { model: '可灵', missing: 2 },
+  ]);
+  assert.match(comparison.decision, /样本不足/);
+});
+
+test('每个模型样本量达标后才给出正式结论', () => {
+  const comparison = compareModelExperiments([
+    ...Array.from({ length: 3 }, () => createReview('即梦', [5, 5, 5], 4, 60)),
+    ...Array.from({ length: 3 }, () => createReview('可灵', [2, 2, 2], 1, 40)),
+  ], 'shot-1');
+
+  assert.equal(comparison.confident, true);
+  assert.deepEqual(comparison.sampleGaps, []);
+  assert.doesNotMatch(comparison.decision, /样本不足/);
+  assert.equal(comparison.recommendedModel, '即梦');
+});
+
+test('单个模型再多样本也不足以形成对比结论', () => {
+  const comparison = compareModelExperiments(
+    Array.from({ length: 5 }, () => createReview('即梦', [5, 5, 5], 4, 60)),
+    'shot-1',
+  );
+
+  assert.equal(comparison.confident, false);
+  assert.match(comparison.decision, /还无法形成对比结论/);
+});
+
+test('反复复盘同一镜头时下一轮约束不会堆积', () => {
+  const shot = createFallbackPlan(input).shots[0];
+  const review = createReview('即梦', [1, 3, 3], 1, 30);
+
+  const first = buildNextRunPrompt(review, shot);
+  const second = buildNextRunPrompt(review, { ...shot, imagePrompt: first });
+  const third = buildNextRunPrompt(review, { ...shot, imagePrompt: second });
+
+  assert.equal(third.split('【基于真实结果的下一轮约束】').length - 1, 1, '只应保留最新一轮约束');
+  assert.ok(third.startsWith(shot.imagePrompt.trim()));
+  assert.equal(second.length, third.length, '重复写回不应让 Prompt 越来越长');
+});
