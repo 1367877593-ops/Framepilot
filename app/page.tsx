@@ -101,6 +101,9 @@ const editableShotFields: EditableShotField[] = [
   'negativePrompt',
 ];
 
+/** 时间轴点击色块后要滚到对应镜头卡片，两边共用同一个 DOM id 约定。 */
+const shotCardDomId = (shotId: string) => `shot-card-${shotId}`;
+
 function createPlanVersion(
   plan: StoryboardPlan,
   number: number,
@@ -290,7 +293,7 @@ function ShotCard({
   evaluationStale: boolean;
 }) {
   return (
-    <article className={`overflow-hidden rounded-[22px] border bg-white transition ${selected ? 'border-[#1f4f45]/50 shadow-[0_14px_34px_rgba(31,79,69,.1)]' : 'border-black/8'}`}>
+    <article id={shotCardDomId(shot.id)} className={`overflow-hidden rounded-[22px] border bg-white transition ${selected ? 'border-[#1f4f45]/50 shadow-[0_14px_34px_rgba(31,79,69,.1)]' : 'border-black/8'}`}>
       <button onClick={onSelect} className="grid w-full text-left md:grid-cols-[128px_minmax(0,1fr)_auto]">
         <div className={`grid min-h-28 place-items-center p-4 text-center ${index % 2 === 0 ? 'bg-[#e9e3d8]' : 'bg-[#dfe8e3]'}`}>
           <div><span className="text-3xl font-semibold tracking-[-0.07em] text-[#1f4f45]/75">{String(index + 1).padStart(2, '0')}</span><p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-black/35">{shot.framing}</p></div>
@@ -399,7 +402,7 @@ function Evaluation({
       </section>
 
       {durationGap(plan.shots, targetDuration) !== 0 && (
-        <ShotTimingBar shots={plan.shots} target={targetDuration} onRebalance={onRebalance} />
+        <ShotTimingBar shots={plan.shots} target={targetDuration} stale={evaluationStale} onRebalance={onRebalance} />
       )}
 
       {failedChecks > 0 && (
@@ -749,6 +752,14 @@ export default function Home() {
     });
   };
 
+  /** 时间轴点击：展开对应镜头并滚动到卡片。 */
+  const focusShot = (id: string) => {
+    setSelectedShot(id);
+    window.requestAnimationFrame(() => {
+      document.getElementById(shotCardDomId(id))?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
   const rebalanceShotDurations = () => {
     if (!plan) return;
     const balanced = rebalanceDurations(plan.shots, evaluationInput.duration);
@@ -968,7 +979,7 @@ export default function Home() {
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
                 {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}

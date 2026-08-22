@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   SHOT_MAX_DURATION,
+  buildTimeline,
   SHOT_MIN_DURATION,
   createShotId,
   durationGap,
@@ -84,4 +85,42 @@ test('新镜头 id 不会与已有镜头冲突', () => {
   const plan = createFallbackPlan(input);
   const id = createShotId(plan.shots);
   assert.ok(!plan.shots.some((shot) => shot.id === id));
+});
+
+test('时间轴按时长等比铺开，起始秒数与 SRT 时间轴一致', () => {
+  const shots = [
+    { id: 'a', title: '钩子', duration: 4 },
+    { id: 'b', title: '建立', duration: 6 },
+    { id: 'c', title: '收束', duration: 10 },
+  ];
+  const timeline = buildTimeline(shots, 20);
+
+  assert.deepEqual(timeline.segments.map((segment) => segment.startAt), [0, 4, 10]);
+  assert.deepEqual(timeline.segments.map((segment) => segment.widthPercent), [20, 30, 50]);
+  assert.equal(timeline.gapPercent, 0);
+  assert.equal(timeline.targetMarkerPercent, null);
+});
+
+test('时长不足时时间轴末尾留出缺口，且总占比仍为 100%', () => {
+  const timeline = buildTimeline([{ id: 'a', title: '钩子', duration: 9 }], 20);
+  const used = timeline.segments.reduce((sum, segment) => sum + segment.widthPercent, 0);
+
+  assert.equal(timeline.gapPercent, 55);
+  assert.equal(Math.round(used + timeline.gapPercent), 100);
+  assert.equal(timeline.targetMarkerPercent, null);
+});
+
+test('时长超出时用目标刻度线标出超出位置', () => {
+  const timeline = buildTimeline(
+    [{ id: 'a', title: '钩子', duration: 8 }, { id: 'b', title: '收束', duration: 8 }],
+    12,
+  );
+
+  assert.equal(timeline.gapPercent, 0);
+  assert.equal(timeline.targetMarkerPercent, 75);
+  assert.equal(timeline.segments.at(-1)?.startAt, 8);
+});
+
+test('空方案不会产生除零', () => {
+  assert.deepEqual(buildTimeline([], 0), { segments: [], gapPercent: 0, targetMarkerPercent: null });
 });

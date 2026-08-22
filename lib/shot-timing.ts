@@ -95,6 +95,59 @@ export function splitActionInTwo(action: string): [string, string] {
   return [segments.slice(0, middle).join('，'), segments.slice(middle).join('，')];
 }
 
+export type TimelineSegment = {
+  id: string;
+  title: string;
+  duration: number;
+  /** 该镜头在成片中的起始秒数，与导出的 SRT 时间轴一致。 */
+  startAt: number;
+  widthPercent: number;
+};
+
+export type Timeline = {
+  segments: TimelineSegment[];
+  /** 总时长不足目标时，末尾留出的缺口占比。 */
+  gapPercent: number;
+  /** 总时长超出目标时，目标时长所在的位置占比；未超出为 null。 */
+  targetMarkerPercent: number | null;
+};
+
+/** 占比保留 4 位小数，避免 (20-9)/20*100 这类运算把浮点噪声带进 CSS 宽度。 */
+const toPercent = (value: number, scale: number) => Math.round((value / scale) * 1e6) / 1e4;
+
+/**
+ * 按时长等比铺开镜头，用于时间轴可视化。
+ * 坐标系宽度取「当前总时长」与「目标时长」的较大者，
+ * 这样时长不足会显示为末尾缺口，超出则会显示目标刻度线。
+ */
+export function buildTimeline(
+  shots: Pick<Shot, 'id' | 'title' | 'duration'>[],
+  target: number,
+): Timeline {
+  const total = totalDuration(shots);
+  const scale = Math.max(total, target);
+  if (scale <= 0) return { segments: [], gapPercent: 0, targetMarkerPercent: null };
+
+  let cursor = 0;
+  const segments = shots.map((shot) => {
+    const startAt = cursor;
+    cursor = fromSteps(toSteps(cursor) + toSteps(shot.duration));
+    return {
+      id: shot.id,
+      title: shot.title,
+      duration: shot.duration,
+      startAt,
+      widthPercent: toPercent(shot.duration, scale),
+    };
+  });
+
+  return {
+    segments,
+    gapPercent: total < target ? toPercent(target - total, scale) : 0,
+    targetMarkerPercent: total > target ? toPercent(target, scale) : null,
+  };
+}
+
 /** 生成不会与现有镜头冲突的新镜头 id。 */
 export function createShotId(existing: Shot[]) {
   const used = new Set(existing.map((shot) => shot.id));
