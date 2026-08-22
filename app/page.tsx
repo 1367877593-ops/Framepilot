@@ -18,6 +18,7 @@ import {
   splitDurationInTwo,
 } from '../lib/shot-timing';
 import type { AgentRun } from '../lib/agent-run';
+import { briefTemplates, defaultBriefTemplate } from '../lib/brief-templates';
 import {
   buildCompileReport,
   compileDirectorPlan,
@@ -70,14 +71,7 @@ const workspaceIdStorageKey = 'framepilot-workspace-id';
 const localWorkspaceStorageKey = (id: string) => `framepilot-workspace-${id}`;
 const currentOfflineNote = '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。';
 
-const initialInput: DirectorInput = {
-  idea: '为一家新中式咖啡店制作一条 20 秒的小红书短片，希望安静、治愈、有电影感。',
-  platform: '小红书',
-  duration: 20,
-  goal: '品牌展示',
-  audience: '22—32 岁、关注生活方式与情绪价值的城市女性',
-  style: '新中式、安静治愈、自然电影光、克制高级',
-};
+const initialInput: DirectorInput = defaultBriefTemplate.input;
 
 const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'overview', label: '创意概要', step: '01' },
@@ -944,8 +938,33 @@ export default function Home() {
           <p className="mt-2 text-xs leading-5 text-black/42">先验证脚本、镜头和 Prompt 是否可执行，再决定把额度花在哪些镜头上。</p>
           {aiStatus && <ApiKeySetup status={aiStatus} onStatusChange={setAiStatus} />}
 
-          <label className="mt-5 block"><FieldLabel>你想拍什么？</FieldLabel><textarea value={form.idea} onChange={(event) => updateForm('idea', event.target.value)} className="min-h-32 w-full resize-y rounded-2xl border border-black/10 bg-[#faf9f6] p-4 text-sm leading-6 outline-none transition focus:border-[#1f4f45]/50 focus:ring-4 focus:ring-[#1f4f45]/8" /></label>
-          <div className="mt-4 grid grid-cols-2 gap-3"><SelectField label="发布平台" value={form.platform} options={['小红书', '抖音', 'TikTok']} onChange={(value) => updateForm('platform', value as DirectorInput['platform'])} /><SelectField label="目标时长" value={`${form.duration} 秒`} options={['15 秒', '20 秒', '30 秒']} onChange={(value) => updateForm('duration', Number(value.replace(' 秒', '')))} /></div>
+          <div className="mt-5">
+            <FieldLabel>从一个模板开始</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {briefTemplates.map((template) => {
+                const active = form.idea === template.input.idea;
+                return (
+                  <button
+                    key={template.id}
+                    onClick={() => setForm(template.input)}
+                    title={template.hint}
+                    aria-pressed={active}
+                    className={`rounded-xl border px-3 py-2 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-[#1f4f45]/40 bg-[#edf3ef] text-[#1f4f45]'
+                        : 'border-black/10 bg-white text-black/50 hover:border-black/25'
+                    }`}
+                  >
+                    {template.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[10px] leading-4 text-black/35">模板只填充下面的表单，随时可以改；点「生成」才会产出方案。</p>
+          </div>
+
+          <label className="mt-4 block"><FieldLabel>你想拍什么？</FieldLabel><textarea value={form.idea} onChange={(event) => updateForm('idea', event.target.value)} className="min-h-32 w-full resize-y rounded-2xl border border-black/10 bg-[#faf9f6] p-4 text-sm leading-6 outline-none transition focus:border-[#1f4f45]/50 focus:ring-4 focus:ring-[#1f4f45]/8" /></label>
+          <div className="mt-4 grid grid-cols-2 gap-3"><SelectField label="发布平台" value={form.platform} options={['小红书', '抖音', 'TikTok']} onChange={(value) => updateForm('platform', value as DirectorInput['platform'])} /><SelectField label="目标时长" value={`${form.duration} 秒`} options={['10 秒', '15 秒', '20 秒', '30 秒', '45 秒', '60 秒']} onChange={(value) => updateForm('duration', Number(value.replace(' 秒', '')))} /></div>
           <div className="mt-4"><SelectField label="创作目标" value={form.goal} options={['种草转化', '品牌展示', '知识分享', '故事表达']} onChange={(value) => updateForm('goal', value as DirectorInput['goal'])} /></div>
           <label className="mt-4 block"><FieldLabel>目标观众</FieldLabel><input value={form.audience} onChange={(event) => updateForm('audience', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label className="mt-4 block"><FieldLabel>视觉风格</FieldLabel><input value={form.style} onChange={(event) => updateForm('style', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>

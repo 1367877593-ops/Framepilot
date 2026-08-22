@@ -1,5 +1,53 @@
 import type { DirectorInput, Shot, StoryboardPlan } from './storyboard';
 import { applyDynamicEvaluation } from './evaluate-storyboard';
+import { MAX_SHOT_COUNT, MIN_SHOT_COUNT, SHOT_MAX_DURATION, SHOT_MIN_DURATION } from './shot-timing';
+
+/** 一条镜头蓝图：标题、画面、景别、运镜、动作、转场、旁白。 */
+type Blueprint = [string, string, string, string, string, string, string];
+
+/**
+ * 蓝图默认写 5 个镜头，但长片必须拆得更细，否则单镜头会超过 8 秒——
+ * 引擎会生成一份违反自己硬规则的方案。这里按时长反推合法的镜头数量。
+ */
+function fitShotCount(duration: number, blueprintCount: number) {
+  const lowerBound = Math.max(MIN_SHOT_COUNT, Math.ceil(duration / SHOT_MAX_DURATION));
+  const upperBound = Math.min(MAX_SHOT_COUNT, Math.floor(duration / SHOT_MIN_DURATION));
+  return Math.min(Math.max(blueprintCount, lowerBound), upperBound);
+}
+
+/**
+ * 把蓝图伸缩到目标镜头数：开场与收尾固定保留，只增删中段。
+ * 补出来的镜头写成明确的过程递进，而不是复制已有镜头——
+ * 重复画面会拉低「前后连贯」维度，也不是一份能用的分镜。
+ * 新镜头插在中段的最后一拍之前：过程要推进在价值兑现之前，否则叙事会倒挂。
+ */
+function fitBlueprints(blueprints: Blueprint[], count: number, subject: string): Blueprint[] {
+  if (count === blueprints.length) return blueprints;
+  const opening = blueprints[0];
+  const closing = blueprints[blueprints.length - 1];
+  const middle = blueprints.slice(1, -1);
+
+  if (count < blueprints.length) {
+    return [opening, ...middle.slice(0, Math.max(0, count - 2)), closing];
+  }
+
+  const extra: Blueprint[] = Array.from({ length: count - blueprints.length }, (_, index) => {
+    const step = index + 1;
+    return [
+      `过程递进 ${step}`,
+      `${subject}的过程继续推进，呈现第 ${step + 1} 个可观察的变化。`,
+      step % 2 === 0 ? '中景' : '近景',
+      step % 2 === 0 ? '缓慢推进' : '轻微跟随',
+      '主体完成一个新的可辨识动作，完成后停留半秒',
+      '动作匹配切',
+      `再看一步，${subject}还有值得停留的细节。`,
+    ];
+  });
+
+  const beats = middle.slice(0, -1);
+  const payoff = middle.slice(-1);
+  return [opening, ...beats, ...extra, ...payoff, closing];
+}
 
 const splitDuration = (duration: number, count: number) => {
   const base = Math.floor(duration / count);
@@ -14,7 +62,7 @@ function subjectFor(input: DirectorInput) {
   return input.idea.replace(/[。！？].*$/, '').slice(0, 38);
 }
 
-function shotBlueprints(input: DirectorInput) {
+function shotBlueprints(input: DirectorInput): Blueprint[] {
   const subject = subjectFor(input);
   if (/咖啡|饮品|茶/.test(input.idea)) {
     return [
@@ -36,9 +84,10 @@ function shotBlueprints(input: DirectorInput) {
 }
 
 export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
-  const blueprints = shotBlueprints(input);
-  const durations = splitDuration(input.duration, blueprints.length);
   const subject = subjectFor(input);
+  const drafted = shotBlueprints(input);
+  const blueprints = fitBlueprints(drafted, fitShotCount(input.duration, drafted.length), subject);
+  const durations = splitDuration(input.duration, blueprints.length);
   const palette = /治愈|温暖|新中式|东方/.test(input.style + input.idea)
     ? '低饱和米白、深木色与一处陶土橙点缀'
     : '低饱和主色，单一强调色贯穿全部镜头';
