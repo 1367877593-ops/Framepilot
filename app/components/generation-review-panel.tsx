@@ -1,6 +1,5 @@
 'use client';
 
-import Image from 'next/image';
 import { useMemo, useRef, useState } from 'react';
 import {
   calculateGenerationScore,
@@ -13,6 +12,9 @@ import {
   type UploadedAsset,
 } from '../../lib/generation-review';
 import type { StoryboardPlan } from '../../lib/storyboard';
+import { RESULT_ASSET_ACCEPT } from '../../lib/asset-types';
+import { saveLocalAsset } from '../../lib/local-asset-store';
+import { AssetPreview } from './asset-preview';
 
 type ReviewPatch = Partial<
   Pick<GenerationReview, 'model' | 'cost' | 'generationSeconds' | 'notes' | 'metrics'>
@@ -27,11 +29,6 @@ const metricLabels: { key: keyof ReviewMetrics; label: string }[] = [
   { key: 'temporalStability', label: '时序稳定 / 闪烁' },
 ];
 
-function assetUrl(workspaceId: string, key: string) {
-  const params = new URLSearchParams({ workspaceId, key });
-  return `/api/assets?${params.toString()}`;
-}
-
 function scoreTone(score: number) {
   if (score >= 80) return 'bg-[#dfece5] text-[#1f4f45]';
   if (score >= 60) return 'bg-[#fff0e7] text-[#a44d28]';
@@ -45,7 +42,7 @@ export function GenerationReviewPanel({
   onAdd,
   onUpdate,
   onApplyPrompt,
-  uploadsEnabled = true,
+  storage = 'cloud',
 }: {
   plan: StoryboardPlan;
   workspaceId: string | null;
@@ -53,7 +50,7 @@ export function GenerationReviewPanel({
   onAdd: (review: GenerationReview) => void;
   onUpdate: (id: string, patch: ReviewPatch) => void;
   onApplyPrompt: (shotId: string, field: PromptField, prompt: string) => void;
-  uploadsEnabled?: boolean;
+  storage?: 'cloud' | 'browser';
 }) {
   const [selectedShotId, setSelectedShotId] = useState(plan.shots[0]?.id ?? '');
   const [model, setModel] = useState('即梦');
@@ -90,13 +87,19 @@ export function GenerationReviewPanel({
     setUploading(true);
     setError('');
     try {
-      const formData = new FormData();
-      formData.set('file', file);
-      formData.set('workspaceId', workspaceId);
-      formData.set('shotId', selectedShotId);
-      const response = await fetch('/api/assets', { method: 'POST', body: formData });
-      const data = (await response.json()) as { asset?: UploadedAsset; error?: string };
-      if (!response.ok || !data.asset) throw new Error(data.error ?? '素材上传失败。');
+      let asset: UploadedAsset;
+      if (storage === 'browser') {
+        asset = await saveLocalAsset({ file, workspaceId, scope: 'result' });
+      } else {
+        const formData = new FormData();
+        formData.set('file', file);
+        formData.set('workspaceId', workspaceId);
+        formData.set('shotId', selectedShotId);
+        const response = await fetch('/api/assets', { method: 'POST', body: formData });
+        const data = (await response.json()) as { asset?: UploadedAsset; error?: string };
+        if (!response.ok || !data.asset) throw new Error(data.error ?? '素材上传失败。');
+        asset = data.asset;
+      }
 
       onAdd({
         id: crypto.randomUUID(),
@@ -112,8 +115,8 @@ export function GenerationReviewPanel({
         cost,
         generationSeconds,
         notes: '',
-        asset: data.asset,
-        metrics: defaultReviewMetrics(data.asset.mediaType),
+        asset,
+        metrics: defaultReviewMetrics(asset.mediaType),
       });
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -147,11 +150,11 @@ export function GenerationReviewPanel({
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">生成工具 / 模型</span><input value={model} onChange={(event) => setModel(event.target.value)} placeholder="例如：即梦 3.0" className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">单次成本 · 元</span><input type="number" min="0" max="10000" step="0.1" value={cost} onChange={(event) => setCost(Number(event.target.value))} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">生成耗时 · 秒</span><input type="number" min="0" max="86400" step="1" value={generationSeconds} onChange={(event) => setGenerationSeconds(Number(event.target.value))} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
-          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">图片或视频 · 最大 50MB</span><input ref={fileInputRef} type="file" disabled={!uploadsEnabled} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45 file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
+          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">图片或视频 · 最大 50MB</span><input ref={fileInputRef} type="file" accept={RESULT_ASSET_ACCEPT} onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45 file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
         </div>
-        {!uploadsEnabled && <p className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前 Vercel 演示版未配置对象存储，因此保留复盘方法与 A/B 实验界面，但暂不接受真实素材上传。</p>}
+        {storage === 'browser' && <p className="mt-4 rounded-xl bg-[#f2eee5] px-4 py-3 text-xs leading-5 text-black/55">当前部署没有对象存储，生成结果保存在这台设备的浏览器里，换设备或清理浏览数据后会丢失。完整版本会存入 Cloudflare R2。</p>}
         {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs text-[#8f4528]">{error}</p>}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">支持 JPG、PNG、WebP、MP4、WebM、MOV；完整版本将素材保存到对象存储。</p><button onClick={upload} disabled={!uploadsEnabled || !workspaceId || !file || !selectedShotId || !model.trim() || uploading} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '上传并开始复盘'}</button></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">支持 JPG、PNG、WebP、MP4、WebM、MOV；素材只用于你自己的复盘打分，不会发送给导演模型。</p><button onClick={upload} disabled={!workspaceId || !file || !selectedShotId || !model.trim() || uploading} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '上传并开始复盘'}</button></div>
       </section>
 
       <section className="rounded-[22px] border border-black/8 bg-white p-5 md:p-6">
@@ -163,11 +166,10 @@ export function GenerationReviewPanel({
         const shotIndex = plan.shots.findIndex((shot) => shot.id === review.shotId);
         const shot = plan.shots[shotIndex];
         const score = calculateGenerationScore(review.metrics);
-        const url = workspaceId ? assetUrl(workspaceId, review.asset.key) : '';
         const advice = shot ? generateReviewAdvice(review, shot) : [];
         const nextPrompt = shot ? buildNextRunPrompt(review, shot) : '';
         const promptField: PromptField = review.asset.mediaType === 'image' ? 'imagePrompt' : 'videoPrompt';
-        return <article key={review.id} className="overflow-hidden rounded-[22px] border border-black/8 bg-white"><div className="grid lg:grid-cols-[320px_minmax(0,1fr)]"><div className="relative min-h-56 bg-[#22211f]">{review.asset.mediaType === 'image' ? <Image src={url} alt={`${shot?.title ?? '镜头'}生成结果`} fill sizes="(max-width: 1024px) 100vw, 320px" unoptimized className="object-contain" /> : <video src={url} controls preload="metadata" className="h-full min-h-56 w-full object-contain" />}</div><div className="p-5 md:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap gap-2"><span className="rounded-full bg-[#edf3ef] px-2.5 py-1 text-[10px] text-[#1f4f45]">镜头 {shotIndex + 1}</span><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{review.asset.mediaType === 'image' ? '图片结果' : '视频结果'}</span></div><h3 className="mt-2 font-semibold">{shot?.title ?? '未知镜头'}</h3><p className="mt-1 text-[11px] text-black/35">{review.createdAt} · {(review.asset.size / 1024 / 1024).toFixed(1)}MB · {review.asset.fileName}</p></div><div className={`rounded-2xl px-4 py-3 text-center ${scoreTone(score)}`}><strong className="block text-2xl">{score}</strong><span className="text-[10px]">生成结果分</span></div></div><div className="mt-5 grid gap-4 md:grid-cols-2">{metricLabels.flatMap((metric) => {
+        return <article key={review.id} className="overflow-hidden rounded-[22px] border border-black/8 bg-white"><div className="grid lg:grid-cols-[320px_minmax(0,1fr)]"><div className="relative min-h-56 bg-[#22211f]"><AssetPreview workspaceId={workspaceId} asset={review.asset} source="assets" alt={`${shot?.title ?? '镜头'}生成结果`} sizes="(max-width: 1024px) 100vw, 320px" /></div><div className="p-5 md:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap gap-2"><span className="rounded-full bg-[#edf3ef] px-2.5 py-1 text-[10px] text-[#1f4f45]">镜头 {shotIndex + 1}</span><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{review.asset.mediaType === 'image' ? '图片结果' : '视频结果'}</span></div><h3 className="mt-2 font-semibold">{shot?.title ?? '未知镜头'}</h3><p className="mt-1 text-[11px] text-black/35">{review.createdAt} · {(review.asset.size / 1024 / 1024).toFixed(1)}MB · {review.asset.fileName}</p></div><div className={`rounded-2xl px-4 py-3 text-center ${scoreTone(score)}`}><strong className="block text-2xl">{score}</strong><span className="text-[10px]">生成结果分</span></div></div><div className="mt-5 grid gap-4 md:grid-cols-2">{metricLabels.flatMap((metric) => {
           const value = review.metrics[metric.key];
           if (value === null) return [];
           return [<label key={metric.key} className="rounded-xl bg-[#faf9f6] p-3"><span className="flex justify-between text-xs"><span className="text-black/50">{metric.label}</span><strong>{value}/5</strong></span><input type="range" min="1" max="5" step="1" value={value} onChange={(event) => onUpdate(review.id, { metrics: { ...review.metrics, [metric.key]: Number(event.target.value) } })} className="mt-3 w-full accent-[#1f4f45]" /></label>];

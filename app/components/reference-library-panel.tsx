@@ -1,6 +1,5 @@
 'use client';
 
-import Image from 'next/image';
 import { useRef, useState } from 'react';
 import {
   referenceRoleLabels,
@@ -8,16 +7,14 @@ import {
   type ReferenceRole,
 } from '../../lib/reference-library';
 import type { UploadedAsset } from '../../lib/generation-review';
-
-function referenceUrl(workspaceId: string, key: string) {
-  const params = new URLSearchParams({ workspaceId, key });
-  return `/api/references?${params.toString()}`;
-}
+import { REFERENCE_ASSET_ACCEPT } from '../../lib/asset-types';
+import { deleteLocalAsset, isLocalAssetKey, saveLocalAsset } from '../../lib/local-asset-store';
+import { AssetPreview } from './asset-preview';
 
 export function ReferenceLibraryPanel({
   workspaceId,
   references,
-  uploadsEnabled,
+  storage,
   hasPlan,
   onAdd,
   onToggle,
@@ -26,7 +23,7 @@ export function ReferenceLibraryPanel({
 }: {
   workspaceId: string | null;
   references: ReferenceAsset[];
-  uploadsEnabled: boolean;
+  storage: 'cloud' | 'browser';
   hasPlan: boolean;
   onAdd: (reference: ReferenceAsset) => void;
   onToggle: (id: string, enabled: boolean) => void;
@@ -55,13 +52,19 @@ export function ReferenceLibraryPanel({
     setError('');
     const id = crypto.randomUUID();
     try {
-      const formData = new FormData();
-      formData.set('file', file);
-      formData.set('workspaceId', workspaceId);
-      formData.set('referenceId', id);
-      const response = await fetch('/api/references', { method: 'POST', body: formData });
-      const data = (await response.json()) as { asset?: UploadedAsset; error?: string };
-      if (!response.ok || !data.asset) throw new Error(data.error ?? '参考图上传失败。');
+      let asset: UploadedAsset;
+      if (storage === 'browser') {
+        asset = await saveLocalAsset({ file, workspaceId, scope: 'reference' });
+      } else {
+        const formData = new FormData();
+        formData.set('file', file);
+        formData.set('workspaceId', workspaceId);
+        formData.set('referenceId', id);
+        const response = await fetch('/api/references', { method: 'POST', body: formData });
+        const data = (await response.json()) as { asset?: UploadedAsset; error?: string };
+        if (!response.ok || !data.asset) throw new Error(data.error ?? '参考图上传失败。');
+        asset = data.asset;
+      }
 
       onAdd({
         id,
@@ -77,7 +80,7 @@ export function ReferenceLibraryPanel({
         description: description.trim(),
         locks,
         enabled: enabledCount < 4,
-        asset: data.asset,
+        asset,
       });
       setLabel('');
       setDescription('');
@@ -96,13 +99,17 @@ export function ReferenceLibraryPanel({
     setDeletingId(reference.id);
     setError('');
     try {
-      const response = await fetch('/api/references', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId, key: reference.asset.key }),
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) throw new Error(data.error ?? '参考素材删除失败。');
+      if (isLocalAssetKey(reference.asset.key)) {
+        await deleteLocalAsset(reference.asset.key);
+      } else {
+        const response = await fetch('/api/references', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspaceId, key: reference.asset.key }),
+        });
+        const data = (await response.json()) as { error?: string };
+        if (!response.ok) throw new Error(data.error ?? '参考素材删除失败。');
+      }
       onRemove(reference.id);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '参考素材删除失败。');
@@ -133,12 +140,12 @@ export function ReferenceLibraryPanel({
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">素材名称</span><input value={label} maxLength={60} onChange={(event) => setLabel(event.target.value)} placeholder="例：红色保温杯正面" className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label><span className="mb-2 block text-[11px] font-semibold text-black/40">参考类型</span><select value={role} onChange={(event) => setRole(event.target.value as ReferenceRole)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50">{Object.entries(referenceRoleLabels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
           <label className="xl:col-span-2"><span className="mb-2 block text-[11px] font-semibold text-black/40">参考图描述</span><input value={description} maxLength={180} onChange={(event) => setDescription(event.target.value)} placeholder="例：哑光砖红杯身，黑色圆形杯盖，无品牌文字" className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
-          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">参考图 · 最大 10MB</span><input ref={fileInputRef} type="file" disabled={!uploadsEnabled || references.length >= 12} accept="image/jpeg,image/png,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45 file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
+          <label><span className="mb-2 block text-[11px] font-semibold text-black/40">参考图 · 最大 10MB</span><input ref={fileInputRef} type="file" disabled={references.length >= 12} accept={REFERENCE_ASSET_ACCEPT} onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="block w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45 file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ef] file:px-3 file:py-1.5 file:text-[#1f4f45]" /></label>
         </div>
         <label className="mt-4 block"><span className="mb-2 block text-[11px] font-semibold text-black/40">不可变化特征 · 用逗号分隔，最多 6 项</span><input value={locksText} maxLength={360} onChange={(event) => setLocksText(event.target.value)} placeholder="例：杯身砖红色，杯盖黑色，圆柱比例不变，不出现文字" className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
-        {!uploadsEnabled && <p className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前 Vercel 演示版未配置对象存储，因此参考素材库保持只读边界；本地 Sites / Cloudflare 版本可以上传。</p>}
+        {storage === 'browser' && <p className="mt-4 rounded-xl bg-[#f2eee5] px-4 py-3 text-xs leading-5 text-black/55">当前部署没有对象存储，参考图保存在这台设备的浏览器里，换设备或清理浏览数据后会丢失。完整版本会存入 Cloudflare R2。</p>}
         {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs text-[#8f4528]">{error}</p>}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">图片不会发送给当前文本导演模型；最多同时启用 4 份，避免 Prompt 过载。</p><button onClick={upload} disabled={!uploadsEnabled || !workspaceId || !file || !label.trim() || description.trim().length < 4 || locks.length === 0 || uploading || references.length >= 12} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '保存到参考库'}</button></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-black/38">图片不会发送给当前文本导演模型；最多同时启用 4 份，避免 Prompt 过载。</p><button onClick={upload} disabled={!workspaceId || !file || !label.trim() || description.trim().length < 4 || locks.length === 0 || uploading || references.length >= 12} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{uploading ? '正在上传…' : '保存到参考库'}</button></div>
       </section>
 
       {references.length === 0 ? (
@@ -148,7 +155,7 @@ export function ReferenceLibraryPanel({
           {references.map((reference) => (
             <article key={reference.id} className={`overflow-hidden rounded-[22px] border bg-white ${reference.enabled ? 'border-[#1f4f45]/25' : 'border-black/8 opacity-70'}`}>
               <div className="grid sm:grid-cols-[180px_minmax(0,1fr)]">
-                <div className="relative min-h-44 bg-[#22211f]">{workspaceId && <Image src={referenceUrl(workspaceId, reference.asset.key)} alt={reference.label} fill sizes="180px" unoptimized className="object-contain" />}</div>
+                <div className="relative min-h-44 bg-[#22211f]"><AssetPreview workspaceId={workspaceId} asset={reference.asset} source="references" alt={reference.label} sizes="180px" /></div>
                 <div className="p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3"><div><span className="rounded-full bg-[#edf3ef] px-2.5 py-1 text-[10px] text-[#1f4f45]">{referenceRoleLabels[reference.role]}</span><h3 className="mt-3 font-semibold">{reference.label}</h3></div><label className="flex items-center gap-2 text-[11px] text-black/45"><input type="checkbox" checked={reference.enabled} disabled={!reference.enabled && enabledCount >= 4} onChange={(event) => onToggle(reference.id, event.target.checked)} className="accent-[#1f4f45] disabled:opacity-40" />继承到分镜</label></div>
                   <p className="mt-3 text-xs leading-5 text-black/50">{reference.description}</p>

@@ -24,6 +24,7 @@ import {
   type CompileReport,
 } from '../lib/compile-director-plan';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
+import { deleteLocalAssets } from '../lib/local-asset-store';
 import { buildExportArtifacts, sanitizeFilename, type ExportArtifact } from '../lib/export-package';
 import type { GenerationReview } from '../lib/generation-review';
 import {
@@ -658,6 +659,7 @@ export default function Home() {
       const initialVersion = createPlanVersion(data.plan, 1, 'initial');
       setVersions([initialVersion]);
       setActiveVersionId(initialVersion.id);
+      void deleteLocalAssets(generationReviews.map((review) => review.asset.key));
       setGenerationReviews([]);
       setLastAgentRun(data.agentRun);
       setLastCompileReport(data.compileReport ?? null);
@@ -965,11 +967,11 @@ export default function Home() {
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
-                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} uploadsEnabled={saveBackend === 'cloud'} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
+                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
                 {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
-                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} uploadsEnabled={saveBackend === 'cloud'} />}
+                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}
                 {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
               </div>
             </>

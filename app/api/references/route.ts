@@ -1,14 +1,9 @@
 import { NextResponse } from 'next/server';
+import { MAX_REFERENCE_ASSET_SIZE, REFERENCE_ASSET_TYPES } from '../../../lib/asset-types';
 import { getCloudflareEnv } from '../../../lib/cloudflare-env';
 import { UploadedAssetSchema } from '../../../lib/generation-review';
 import { WorkspaceIdSchema } from '../../../lib/workspace';
 
-const maxFileSize = 10 * 1024 * 1024;
-const supportedTypes = new Map([
-  ['image/jpeg', 'jpg'],
-  ['image/png', 'png'],
-  ['image/webp', 'webp'],
-]);
 
 export async function POST(request: Request) {
   if (process.env.VERCEL) {
@@ -22,19 +17,19 @@ export async function POST(request: Request) {
   const file = formData.get('file');
   const workspaceId = WorkspaceIdSchema.safeParse(formData.get('workspaceId'));
   const referenceId = formData.get('referenceId');
-  const extension = file instanceof File ? supportedTypes.get(file.type) : undefined;
+  const typeInfo = file instanceof File ? REFERENCE_ASSET_TYPES.get(file.type) : undefined;
 
   if (!(file instanceof File) || !workspaceId.success || typeof referenceId !== 'string' || !referenceId) {
     return NextResponse.json({ error: '参考图或工作区信息不完整。' }, { status: 400 });
   }
-  if (!extension) {
+  if (!typeInfo) {
     return NextResponse.json({ error: '参考图仅支持 JPG、PNG 和 WebP。' }, { status: 415 });
   }
-  if (file.size <= 0 || file.size > maxFileSize) {
+  if (file.size <= 0 || file.size > MAX_REFERENCE_ASSET_SIZE) {
     return NextResponse.json({ error: '参考图大小必须在 10MB 以内。' }, { status: 413 });
   }
 
-  const key = `workspaces/${workspaceId.data}/references/${encodeURIComponent(referenceId)}/${crypto.randomUUID()}.${extension}`;
+  const key = `workspaces/${workspaceId.data}/references/${encodeURIComponent(referenceId)}/${crypto.randomUUID()}.${typeInfo.extension}`;
   const env = await getCloudflareEnv();
   await env.FILES.put(key, file.stream(), {
     httpMetadata: { contentType: file.type },
