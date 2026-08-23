@@ -1,5 +1,9 @@
 import { z } from 'zod';
+import { NEXT_RUN_BLOCK, appendBlock } from './prompt-blocks';
 import type { Shot } from './storyboard';
+
+/** 少于这个样本量的模型对比只能当方向参考，不足以下结论。 */
+export const MIN_EXPERIMENT_SAMPLES = 3;
 
 export const ReviewMetricsSchema = z.object({
   subjectConsistency: z.number().int().min(1).max(5),
@@ -53,6 +57,10 @@ export type ModelComparison = {
   qualityWinner: string | null;
   costWinner: string | null;
   recommendedModel: string | null;
+  /** 参与对比的每个模型是否都达到最小样本量。未达到时结论只能当方向参考。 */
+  confident: boolean;
+  /** 还需要为哪些模型补多少个样本才能下结论。 */
+  sampleGaps: { model: string; missing: number }[];
   decision: string;
 };
 
@@ -126,7 +134,9 @@ export function generateReviewAdvice(review: GenerationReview, shot: Shot): Revi
 export function buildNextRunPrompt(review: GenerationReview, shot: Shot) {
   const basePrompt = review.asset.mediaType === 'image' ? shot.imagePrompt : shot.videoPrompt;
   const patches = generateReviewAdvice(review, shot).map((item) => item.promptPatch);
-  return `${basePrompt}\n\n【基于真实结果的下一轮约束】\n${patches.map((patch, index) => `${index + 1}. ${patch}`).join('\n')}`;
+  const body = `\n${patches.map((patch, index) => `${index + 1}. ${patch}`).join('\n')}`;
+  // 反复复盘同一个镜头时，用本轮结论替换上一轮，而不是继续往后追加。
+  return appendBlock(basePrompt, NEXT_RUN_BLOCK, body);
 }
 
 const roundMoney = (value: number) => Math.round(value * 100) / 100;
@@ -165,9 +175,19 @@ export function compareModelExperiments(
       qualityWinner: null,
       costWinner: null,
       recommendedModel: null,
+      confident: false,
+      sampleGaps: [],
       decision: '还没有可以比较的真实生成结果。',
     };
   }
+
+  const sampleGaps = summaries
+    .filter((summary) => summary.resultCount < MIN_EXPERIMENT_SAMPLES)
+    .map((summary) => ({
+      model: summary.model,
+      missing: MIN_EXPERIMENT_SAMPLES - summary.resultCount,
+    }));
+  const confident = summaries.length >= 2 && sampleGaps.length === 0;
 
   const qualityWinner = [...summaries].sort(
     (left, right) => right.averageScore - left.averageScore || right.usableRate - left.usableRate,
@@ -190,13 +210,24 @@ export function compareModelExperiments(
       )[0]
     : qualityWinner;
 
+  const verdict = usableCandidates.length > 0
+    ? `${recommended.model} 已达到 80 分可用线，并在可用结果成本与耗时之间表现更优。`
+    : `当前没有模型达到 80 分可用线，建议先用 ${qualityWinner.model} 继续优化 Prompt，再比较成本。`;
+  const gapText = sampleGaps
+    .map((gap) => `${gap.model} 还差 ${gap.missing} 个`)
+    .join('，');
+
   return {
     summaries: [...summaries].sort((left, right) => right.averageScore - left.averageScore),
     qualityWinner: qualityWinner.model,
     costWinner: costWinner?.model ?? null,
     recommendedModel: recommended.model,
-    decision: usableCandidates.length > 0
-      ? `${recommended.model} 已达到 80 分可用线，并在可用结果成本与耗时之间表现更优。`
-      : `当前没有模型达到 80 分可用线，建议先用 ${qualityWinner.model} 继续优化 Prompt，再比较成本。`,
+    confident,
+    sampleGaps,
+    decision: confident
+      ? verdict
+      : summaries.length < 2
+        ? `只有 ${summaries[0].model} 一个模型的结果，还无法形成对比结论。`
+        : `样本不足，以下只是方向参考：每个模型至少需要 ${MIN_EXPERIMENT_SAMPLES} 个结果，${gapText}。${verdict}`,
   };
 }

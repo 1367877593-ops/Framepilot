@@ -91,3 +91,23 @@ export async function PUT(request: Request) {
 
   return NextResponse.json({ saved: true, updatedAt });
 }
+
+export async function DELETE(request: Request) {
+  const id = WorkspaceIdSchema.safeParse(new URL(request.url).searchParams.get('id'));
+  if (!id.success) {
+    return NextResponse.json({ error: '工作区标识无效。' }, { status: 400 });
+  }
+
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: '当前部署使用浏览器本地工作区。', storage: 'browser' },
+      { status: 501 },
+    );
+  }
+
+  await ensureWorkspaceTable();
+  const env = await getCloudflareEnv();
+  await env.DB.prepare('DELETE FROM workspaces WHERE id = ?').bind(id.data).run();
+
+  return NextResponse.json({ deleted: true });
+}

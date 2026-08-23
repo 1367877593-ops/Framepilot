@@ -66,3 +66,27 @@ test('修复内容后可以重新评测并恢复分数', () => {
   assert.equal(reevaluatedPlan.evaluation.totalScore, originalPlan.evaluation.totalScore);
   assert.ok(reevaluatedPlan.evaluation.hardChecks.every((check) => check.passed));
 });
+
+test('高波动检测不再把「不安排人物动作」这类否定句判成风险', () => {
+  const plan = createFallbackPlan(input);
+  const staticShot = plan.shots.find((shot) => shot.action.includes('不安排人物动作'));
+
+  assert.ok(staticShot, '离线方案里应当有一个纯光影的静态镜头');
+  assert.equal(
+    staticShot.issues.some((issue) => issue.includes('高波动')),
+    false,
+    '只提到「人物」而没有实际运动的镜头不应被判为高波动',
+  );
+});
+
+test('真正的手部与流体镜头仍被判为高波动并指出具体要素', () => {
+  const plan = createFallbackPlan(input);
+  const pourShot = plan.shots.find((shot) => shot.action.includes('咖啡液'));
+  const handShot = plan.shots.find((shot) => shot.visual.includes('一只手'));
+
+  const volatileIssue = (shot: typeof plan.shots[number] | undefined) =>
+    shot?.issues.find((issue) => issue.includes('高波动'));
+
+  assert.match(volatileIssue(pourShot) ?? '', /咖啡液/);
+  assert.match(volatileIssue(handShot) ?? '', /一只手/);
+});

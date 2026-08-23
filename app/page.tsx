@@ -1,14 +1,42 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiKeySetup, type AiStatus } from './components/api-key-setup';
 import { GenerationReviewPanel } from './components/generation-review-panel';
 import { PromptAdapterPanel } from './components/prompt-adapter-panel';
 import { AgentRunPanel } from './components/agent-run-panel';
+import { CompileReportPanel } from './components/compile-report-panel';
+import { ShotTimingBar } from './components/shot-timing-bar';
+import {
+  MAX_SHOT_COUNT,
+  MIN_SHOT_COUNT,
+  createShotId,
+  durationGap,
+  rebalanceDurations,
+  splitActionInTwo,
+  splitDurationInTwo,
+} from '../lib/shot-timing';
 import type { AgentRun } from '../lib/agent-run';
-import { compileDirectorPlan } from '../lib/compile-director-plan';
+import { briefTemplates, defaultBriefTemplate } from '../lib/brief-templates';
+import { ProjectSwitcher } from './components/project-switcher';
+import {
+  autoNameProjects,
+  createProjectMeta,
+  ensureProjectIndex,
+  removeProject,
+  touchProject,
+  workspaceStorageKey,
+  writeProjectIndex,
+  type ProjectMeta,
+} from '../lib/projects';
+import {
+  buildCompileReport,
+  compileDirectorPlan,
+  type CompileReport,
+} from '../lib/compile-director-plan';
 import { applyDynamicEvaluation } from '../lib/evaluate-storyboard';
+import { deleteLocalAssets } from '../lib/local-asset-store';
 import { buildExportArtifacts, sanitizeFilename, type ExportArtifact } from '../lib/export-package';
 import type { GenerationReview } from '../lib/generation-review';
 import {
@@ -16,7 +44,7 @@ import {
   type ReferenceAsset,
 } from '../lib/reference-library';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
-import { MAX_WORKSPACE_VERSIONS, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
+import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 
 const ReferenceLibraryPanel = dynamic(() =>
   import('./components/reference-library-panel').then((module) => module.ReferenceLibraryPanel),
@@ -44,23 +72,15 @@ type DirectorResponse = {
   note?: string;
   error?: string;
   agentRun?: AgentRun;
+  compileReport?: CompileReport;
 };
 type WorkspaceResponse = {
   payload?: WorkspacePayload;
   error?: string;
 };
-const workspaceIdStorageKey = 'framepilot-workspace-id';
-const localWorkspaceStorageKey = (id: string) => `framepilot-workspace-${id}`;
 const currentOfflineNote = '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。';
 
-const initialInput: DirectorInput = {
-  idea: '为一家新中式咖啡店制作一条 20 秒的小红书短片，希望安静、治愈、有电影感。',
-  platform: '小红书',
-  duration: 20,
-  goal: '品牌展示',
-  audience: '22—32 岁、关注生活方式与情绪价值的城市女性',
-  style: '新中式、安静治愈、自然电影光、克制高级',
-};
+const initialInput: DirectorInput = defaultBriefTemplate.input;
 
 const tabs: { id: ViewTab; label: string; step: string }[] = [
   { id: 'overview', label: '创意概要', step: '01' },
@@ -83,6 +103,9 @@ const editableShotFields: EditableShotField[] = [
   'videoPrompt',
   'negativePrompt',
 ];
+
+/** 时间轴点击色块后要滚到对应镜头卡片，两边共用同一个 DOM id 约定。 */
+const shotCardDomId = (shotId: string) => `shot-card-${shotId}`;
 
 function createPlanVersion(
   plan: StoryboardPlan,
@@ -250,6 +273,12 @@ function ShotCard({
   onSelect,
   onChange,
   onCopy,
+  onSplit,
+  onDuplicate,
+  onRemove,
+  canSplit,
+  canAdd,
+  canRemove,
   evaluationStale,
 }: {
   shot: Shot;
@@ -258,10 +287,16 @@ function ShotCard({
   onSelect: () => void;
   onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
+  onSplit: () => void;
+  onDuplicate: () => void;
+  onRemove: () => void;
+  canSplit: boolean;
+  canAdd: boolean;
+  canRemove: boolean;
   evaluationStale: boolean;
 }) {
   return (
-    <article className={`overflow-hidden rounded-[22px] border bg-white transition ${selected ? 'border-[#1f4f45]/50 shadow-[0_14px_34px_rgba(31,79,69,.1)]' : 'border-black/8'}`}>
+    <article id={shotCardDomId(shot.id)} className={`overflow-hidden rounded-[22px] border bg-white transition ${selected ? 'border-[#1f4f45]/50 shadow-[0_14px_34px_rgba(31,79,69,.1)]' : 'border-black/8'}`}>
       <button onClick={onSelect} className="grid w-full text-left md:grid-cols-[128px_minmax(0,1fr)_auto]">
         <div className={`grid min-h-28 place-items-center p-4 text-center ${index % 2 === 0 ? 'bg-[#e9e3d8]' : 'bg-[#dfe8e3]'}`}>
           <div><span className="text-3xl font-semibold tracking-[-0.07em] text-[#1f4f45]/75">{String(index + 1).padStart(2, '0')}</span><p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-black/35">{shot.framing}</p></div>
@@ -292,6 +327,34 @@ function ShotCard({
           </div>
           <label className="mt-4 block rounded-xl border border-black/7 bg-white px-4 py-3"><FieldLabel>负面约束 · 可编辑</FieldLabel><textarea value={shot.negativePrompt} onChange={(event) => onChange('negativePrompt', event.target.value)} className="min-h-16 w-full resize-y bg-transparent text-xs leading-5 text-black/50 outline-none" /></label>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/7 pt-4">
+            <span className="mr-1 text-[11px] text-black/35">镜头操作</span>
+            <button
+              onClick={onSplit}
+              disabled={!canSplit || !canAdd}
+              title={!canAdd ? `最多 ${MAX_SHOT_COUNT} 个镜头` : !canSplit ? '镜头短于 2 秒，拆开后不足 1 秒' : '把动作链和时长对半拆成两个镜头，总时长不变'}
+              className="rounded-xl border border-black/10 bg-white px-3 py-2 text-[11px] font-semibold text-[#1f4f45] transition hover:border-[#1f4f45]/30 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              拆分为两个镜头
+            </button>
+            <button
+              onClick={onDuplicate}
+              disabled={!canAdd}
+              title={!canAdd ? `最多 ${MAX_SHOT_COUNT} 个镜头` : '复制这个镜头，时长交给自动补齐重新分配'}
+              className="rounded-xl border border-black/10 bg-white px-3 py-2 text-[11px] font-semibold text-black/55 transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              复制镜头
+            </button>
+            <button
+              onClick={onRemove}
+              disabled={!canRemove}
+              title={!canRemove ? `至少保留 ${MIN_SHOT_COUNT} 个镜头` : '删除这个镜头，剩余时长可用自动补齐修复'}
+              className="rounded-xl border border-[#c4663d]/20 bg-white px-3 py-2 text-[11px] font-semibold text-[#a44d28] transition hover:border-[#c4663d]/45 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              删除镜头
+            </button>
+          </div>
         </div>
       )}
     </article>
@@ -302,13 +365,21 @@ function Evaluation({
   plan,
   evaluationStale,
   onReevaluate,
+  onRepair,
+  onRebalance,
+  targetDuration,
   lastChange,
+  compileReport,
   onOpenResults,
 }: {
   plan: StoryboardPlan;
   evaluationStale: boolean;
   onReevaluate: () => void;
+  onRepair: () => void;
+  onRebalance: () => void;
+  targetDuration: number;
   lastChange: EvaluationChange | null;
+  compileReport: CompileReport | null;
   onOpenResults: () => void;
 }) {
   const failedChecks = plan.evaluation.hardChecks.filter((check) => !check.passed).length;
@@ -332,6 +403,22 @@ function Evaluation({
         <div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1f4f45]">评分维度</p><div className="mt-5 space-y-4">{plan.evaluation.dimensions.map((dimension) => <div key={dimension.name}><div className="flex justify-between text-xs"><span className="text-black/55">{dimension.name}</span><span className="font-semibold">{dimension.score} / {dimension.max}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-[#ece9e2]"><div className="h-full rounded-full bg-[#1f4f45]" style={{ width: `${(dimension.score / dimension.max) * 100}%` }} /></div></div>)}</div></div>
         <div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1f4f45]">硬规则检查</p><div className="mt-5 space-y-3">{plan.evaluation.hardChecks.map((check) => <div key={check.label} className="flex gap-3 rounded-xl bg-[#faf9f6] p-3"><span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] ${check.passed ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#fff0e7] text-[#a44d28]'}`}>{check.passed ? '✓' : '!'}</span><div><p className="text-xs font-semibold">{check.label}</p><p className="mt-1 text-[11px] leading-5 text-black/45">{check.detail}</p></div></div>)}</div></div>
       </section>
+
+      {durationGap(plan.shots, targetDuration) !== 0 && (
+        <ShotTimingBar shots={plan.shots} target={targetDuration} stale={evaluationStale} onRebalance={onRebalance} />
+      )}
+
+      {failedChecks > 0 && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#1f4f45]/15 bg-[#edf3ef] px-5 py-4">
+          <div>
+            <p className="text-sm font-semibold text-[#1f4f45]">{failedChecks} 项硬规则未通过，其中的机械约束可以由编译层直接补齐</p>
+            <p className="mt-1 text-xs leading-5 text-[#1f4f45]/70">修复只补景别、画幅、时长、运镜和稳定性锁等机械字段，不会改写你的画面、动作与旁白。补了什么会逐条列出。</p>
+          </div>
+          <button onClick={onRepair} className="rounded-xl bg-[#1f4f45] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#183f37]">一键修复机械约束</button>
+        </section>
+      )}
+
+      {compileReport && <CompileReportPanel report={compileReport} />}
 
       <section className="rounded-[22px] border border-black/8 bg-white p-5 md:p-6"><div className="flex items-center justify-between"><div><p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#c4663d]">Risk notes</p><h3 className="mt-1 text-lg font-semibold">在花视频额度前，先处理这些风险</h3></div><span className="rounded-full bg-[#fff0e7] px-3 py-1.5 text-[11px] text-[#a44d28]">{plan.evaluation.risks.length} 项</span></div><div className="mt-5 grid gap-3 md:grid-cols-2">{plan.evaluation.risks.map((risk) => <article key={risk.title} className="rounded-2xl bg-[#faf9f6] p-4"><span className="text-[10px] font-semibold text-[#c4663d]">{risk.level}风险</span><h4 className="mt-2 text-sm font-semibold">{risk.title}</h4><p className="mt-2 text-xs leading-6 text-black/50">{risk.advice}</p></article>)}</div></section>
 
@@ -389,16 +476,20 @@ export default function Home() {
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
   const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
   const [dirtyShotIds, setDirtyShotIds] = useState<string[]>([]);
+  // 增删镜头改变的是方案结构而不是某个镜头内容，需要单独标记评分已过期。
+  const [structureDirty, setStructureDirty] = useState(false);
   const [lastEvaluationChange, setLastEvaluationChange] = useState<EvaluationChange | null>(null);
   const [versions, setVersions] = useState<PlanVersion[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [saveBackend, setSaveBackend] = useState<'cloud' | 'browser'>('cloud');
   const [generationReviews, setGenerationReviews] = useState<GenerationReview[]>([]);
   const [referenceAssets, setReferenceAssets] = useState<ReferenceAsset[]>([]);
   const [lastAgentRun, setLastAgentRun] = useState<AgentRun | null>(null);
+  const [lastCompileReport, setLastCompileReport] = useState<CompileReport | null>(null);
   const [tab, setTab] = useState<ViewTab>('overview');
   const [selectedShot, setSelectedShot] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -407,10 +498,11 @@ export default function Home() {
   const [note, setNote] = useState('');
   const [toast, setToast] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
+  const [regenerateConfirm, setRegenerateConfirm] = useState(false);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   const totalDuration = useMemo(() => plan?.shots.reduce((sum, shot) => sum + shot.duration, 0) ?? 0, [plan]);
-  const evaluationStale = dirtyShotIds.length > 0;
+  const evaluationStale = dirtyShotIds.length > 0 || structureDirty;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -425,66 +517,69 @@ export default function Home() {
     return () => controller.abort();
   }, []);
 
+  /** 载入或重置整份工作区状态；切换项目时必须整体替换，避免上一个项目的内容漏过来。 */
+  const applyPayload = useCallback((restored: WorkspacePayload | null) => {
+    setForm(restored?.form ?? initialInput);
+    setPlan(restored?.plan ?? null);
+    setEvaluationInput(restored?.evaluationInput ?? initialInput);
+    setVersions(restored?.versions ?? []);
+    setActiveVersionId(restored?.activeVersionId ?? null);
+    setMode(restored?.mode ?? null);
+    setNote(restored ? (restored.mode === 'offline' ? currentOfflineNote : restored.note) : '');
+    setGenerationReviews(restored?.generationReviews ?? []);
+    setReferenceAssets(restored?.referenceAssets ?? []);
+    setLastAgentRun(restored?.lastAgentRun ?? null);
+    setLastCompileReport(restored?.lastCompileReport ?? null);
+    setSelectedShot(restored?.plan?.shots[0]?.id ?? null);
+    setDirtyShotIds([]);
+    setStructureDirty(false);
+    setLastEvaluationChange(null);
+    setTab('overview');
+  }, []);
+
+  // 打开当前项目：首次挂载时先解析项目索引，之后每次切换项目重新执行。
   useEffect(() => {
     const controller = new AbortController();
 
-    const restoreWorkspace = async () => {
-      let id = window.localStorage.getItem(workspaceIdStorageKey);
-      if (!id) {
-        id = window.crypto.randomUUID();
-        window.localStorage.setItem(workspaceIdStorageKey, id);
+    const openProject = async () => {
+      // localStorage 读不到服务端，只能在挂载后做；设置 id 会再次触发本 effect 完成载入。
+      if (!workspaceId) {
+        const index = ensureProjectIndex();
+        setProjects(index.projects);
+        setWorkspaceId(index.activeId);
+        return;
       }
-      setWorkspaceId(id);
-
+      const id = workspaceId;
       try {
         const response = await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, {
           signal: controller.signal,
         });
         if (response.status === 501) {
           setSaveBackend('browser');
-          const localPayload = window.localStorage.getItem(localWorkspaceStorageKey(id));
+          const localPayload = window.localStorage.getItem(workspaceStorageKey(id));
           if (!localPayload) {
+            applyPayload(null);
             setSaveStatus('saved');
             return;
           }
-          const restored = JSON.parse(localPayload) as WorkspacePayload;
-          setForm(restored.form);
-          setPlan(restored.plan);
-          setEvaluationInput(restored.evaluationInput);
-          setVersions(restored.versions);
-          setActiveVersionId(restored.activeVersionId);
-          setMode(restored.mode);
-          setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
-          setGenerationReviews(restored.generationReviews ?? []);
-          setReferenceAssets(restored.referenceAssets ?? []);
-          setLastAgentRun(restored.lastAgentRun ?? null);
-          setSelectedShot(restored.plan?.shots[0]?.id ?? null);
+          const parsed = WorkspacePayloadSchema.safeParse(JSON.parse(localPayload));
+          if (!parsed.success) throw new Error('本地工作区数据无法读取。');
+          applyPayload(parsed.data);
           setSaveStatus('saved');
           return;
         }
         if (response.status === 404) {
+          applyPayload(null);
           setSaveStatus('saved');
           return;
         }
         const data = (await response.json()) as WorkspaceResponse;
         if (!response.ok || !data.payload) throw new Error(data.error ?? '工作区恢复失败。');
 
-        const restored = data.payload;
-        setForm(restored.form);
-        setPlan(restored.plan);
-        setEvaluationInput(restored.evaluationInput);
-        setVersions(restored.versions);
-        setActiveVersionId(restored.activeVersionId);
-        setMode(restored.mode);
-        setNote(restored.mode === 'offline' ? currentOfflineNote : restored.note);
-        setGenerationReviews(restored.generationReviews);
-        setReferenceAssets(restored.referenceAssets);
-        setLastAgentRun(restored.lastAgentRun);
-        setSelectedShot(restored.plan?.shots[0]?.id ?? null);
-        setTab('overview');
+        applyPayload(data.payload);
         setSaveStatus('saved');
-        if (restored.plan) {
-          setToast(`已恢复 ${restored.versions.length} 个方案版本`);
+        if (data.payload.plan) {
+          setToast(`已恢复 ${data.payload.versions.length} 个方案版本`);
           window.setTimeout(() => setToast(''), 2200);
         }
       } catch (caught) {
@@ -497,15 +592,15 @@ export default function Home() {
       }
     };
 
-    void restoreWorkspace();
+    void openProject();
     return () => controller.abort();
-  }, []);
+  }, [applyPayload, workspaceId]);
 
   useEffect(() => {
     if (!workspaceReady || !workspaceId) return;
     const controller = new AbortController();
     const payload: WorkspacePayload = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       form,
       plan,
       evaluationInput,
@@ -516,6 +611,7 @@ export default function Home() {
       generationReviews,
       lastAgentRun,
       referenceAssets,
+      lastCompileReport,
     };
 
     const timer = window.setTimeout(async () => {
@@ -528,7 +624,7 @@ export default function Home() {
           signal: controller.signal,
         });
         if (response.status === 501) {
-          window.localStorage.setItem(localWorkspaceStorageKey(workspaceId), JSON.stringify(payload));
+          window.localStorage.setItem(workspaceStorageKey(workspaceId), JSON.stringify(payload));
           setSaveBackend('browser');
           setSaveStatus('saved');
           return;
@@ -540,6 +636,13 @@ export default function Home() {
           console.error('Workspace save failed.', caught);
           setSaveStatus('error');
         }
+      } finally {
+        // 项目列表里的更新时间与自动命名跟着存档一起走，保证切换器上的信息不过期。
+        if (!controller.signal.aborted) {
+          setProjects((current) =>
+            touchProject(autoNameProjects(current, workspaceId, plan?.title ?? null), workspaceId),
+          );
+        }
       }
     }, 500);
 
@@ -547,33 +650,97 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, mode, note, plan, referenceAssets, versions, workspaceId, workspaceReady]);
+  }, [activeVersionId, evaluationInput, form, generationReviews, lastAgentRun, lastCompileReport, mode, note, plan, referenceAssets, versions, workspaceId, workspaceReady]);
+
+  // 项目索引跟着列表与当前项目走；只有两者都就绪才写盘，避免初始化时写出空索引。
+  useEffect(() => {
+    if (!workspaceId || projects.length === 0) return;
+    if (!projects.some((project) => project.id === workspaceId)) return;
+    writeProjectIndex({ version: 1, activeId: workspaceId, projects });
+  }, [projects, workspaceId]);
+
+  const switchProject = (id: string) => {
+    if (id === workspaceId) return;
+    // 先关掉自动保存，再切 id，否则当前项目的内容会被写进目标项目。
+    setWorkspaceReady(false);
+    setSaveStatus('loading');
+    setWorkspaceId(id);
+  };
+
+  const createProject = () => {
+    const meta = createProjectMeta();
+    setWorkspaceReady(false);
+    setSaveStatus('loading');
+    setProjects((current) => [...current, meta]);
+    setWorkspaceId(meta.id);
+    setToast('已新建方案，原有方案保留在切换器里');
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const renameProject = (id: string, name: string) => {
+    setProjects((current) => touchProject(current, id, { name }));
+  };
+
+  const deleteProject = async (id: string) => {
+    const target = projects.find((project) => project.id === id);
+    if (!target || projects.length <= 1) return;
+    if (!window.confirm(`确认删除方案「${target.name}」？其中的分镜、版本与复盘记录都会一起删除，无法恢复。`)) return;
+
+    // 先把这个项目的本地素材清掉，再删存档，避免留下取不回来的孤儿 blob。
+    const stored = window.localStorage.getItem(workspaceStorageKey(id));
+    if (stored) {
+      const parsed = WorkspacePayloadSchema.safeParse(JSON.parse(stored));
+      if (parsed.success) {
+        await deleteLocalAssets([
+          ...parsed.data.referenceAssets.map((reference) => reference.asset.key),
+          ...parsed.data.generationReviews.map((review) => review.asset.key),
+        ]);
+      }
+      window.localStorage.removeItem(workspaceStorageKey(id));
+    }
+    if (saveBackend === 'cloud') {
+      await fetch(`/api/workspace?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(
+        (caught) => console.error('Workspace delete failed.', caught),
+      );
+    }
+
+    const remaining = removeProject(projects, id);
+    setProjects(remaining);
+    if (id === workspaceId) {
+      setWorkspaceReady(false);
+      setSaveStatus('loading');
+      setWorkspaceId(remaining[0].id);
+    }
+    setToast(`已删除方案「${target.name}」`);
+    window.setTimeout(() => setToast(''), 2400);
+  };
 
   const updateForm = <K extends keyof DirectorInput>(key: K, value: DirectorInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
   const generate = async () => {
     const requestInput = { ...form };
     const references = toReferenceContexts(referenceAssets);
+    setRegenerateConfirm(false);
     setLoading(true);
     setError('');
     setTab('overview');
-    const started = Date.now();
     try {
       const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references }) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
       if (!data.plan || !data.mode || !data.agentRun) throw new Error('Agent 返回了不完整的分镜方案。');
-      const remaining = Math.max(0, 900 - (Date.now() - started));
-      await new Promise((resolve) => setTimeout(resolve, remaining));
       setPlan(data.plan);
       setEvaluationInput(requestInput);
       setDirtyShotIds([]);
+      setStructureDirty(false);
       setLastEvaluationChange(null);
       const initialVersion = createPlanVersion(data.plan, 1, 'initial');
       setVersions([initialVersion]);
       setActiveVersionId(initialVersion.id);
+      void deleteLocalAssets(generationReviews.map((review) => review.asset.key));
       setGenerationReviews([]);
       setLastAgentRun(data.agentRun);
+      setLastCompileReport(data.compileReport ?? null);
       setMode(data.mode);
       setNote(data.note ?? '');
       setSelectedShot(data.plan.shots[0]?.id ?? null);
@@ -588,6 +755,99 @@ export default function Home() {
     setPlan((current) => current ? { ...current, shots: current.shots.map((shot) => shot.id === id ? { ...shot, [field]: value } : shot) } : current);
     setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
     setActiveVersionId(null);
+    // 编译报告只描述最近一次编译；手动改动之后它就失效了，直到重新跑一次编译层。
+    setLastCompileReport(null);
+  };
+
+  /** 增删镜头统一走这里：替换镜头数组，标记结构已变，并让编译报告失效。 */
+  const applyShotStructureChange = (
+    nextShots: Shot[],
+    options: { select?: string | null; toast: string },
+  ) => {
+    setPlan((current) => (current ? { ...current, shots: nextShots } : current));
+    setStructureDirty(true);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    if (options.select !== undefined) setSelectedShot(options.select);
+    setToast(options.toast);
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const splitShot = (id: string) => {
+    if (!plan) return;
+    const index = plan.shots.findIndex((shot) => shot.id === id);
+    const shot = plan.shots[index];
+    if (!shot || plan.shots.length >= MAX_SHOT_COUNT) return;
+    const split = splitDurationInTwo(shot.duration);
+    if (!split) return;
+
+    const [firstAction, secondAction] = splitActionInTwo(shot.action);
+    const secondId = createShotId(plan.shots);
+    const first: Shot = { ...shot, duration: split[0], action: firstAction, title: `${shot.title}（上）` };
+    const second: Shot = {
+      ...shot,
+      id: secondId,
+      duration: split[1],
+      action: secondAction,
+      title: `${shot.title}（下）`,
+    };
+
+    applyShotStructureChange(
+      [...plan.shots.slice(0, index), first, second, ...plan.shots.slice(index + 1)],
+      {
+        select: secondId,
+        toast: secondAction
+          ? '已拆成两个镜头，总时长不变，请分别检查动作与 Prompt'
+          : '已拆成两个镜头，总时长不变；后一个镜头的动作需要你补写',
+      },
+    );
+  };
+
+  const duplicateShot = (id: string) => {
+    if (!plan) return;
+    const index = plan.shots.findIndex((shot) => shot.id === id);
+    const shot = plan.shots[index];
+    if (!shot || plan.shots.length >= MAX_SHOT_COUNT) return;
+    const copyId = createShotId(plan.shots);
+    const copy: Shot = { ...shot, id: copyId, title: `${shot.title}（副本）` };
+
+    applyShotStructureChange(
+      [...plan.shots.slice(0, index + 1), copy, ...plan.shots.slice(index + 1)],
+      { select: copyId, toast: '镜头已复制，总时长超出部分可用自动补齐重新分配' },
+    );
+  };
+
+  const removeShot = (id: string) => {
+    if (!plan || plan.shots.length <= MIN_SHOT_COUNT) return;
+    const nextShots = plan.shots.filter((shot) => shot.id !== id);
+    setDirtyShotIds((current) => current.filter((shotId) => shotId !== id));
+    applyShotStructureChange(nextShots, {
+      select: nextShots[0]?.id ?? null,
+      toast: '镜头已删除，剩余时长缺口可用自动补齐修复',
+    });
+  };
+
+  /** 时间轴点击：展开对应镜头并滚动到卡片。 */
+  const focusShot = (id: string) => {
+    setSelectedShot(id);
+    window.requestAnimationFrame(() => {
+      document.getElementById(shotCardDomId(id))?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
+  const rebalanceShotDurations = () => {
+    if (!plan) return;
+    const balanced = rebalanceDurations(plan.shots, evaluationInput.duration);
+    if (!balanced) return;
+    const changed = balanced.filter((shot, index) => shot.duration !== plan.shots[index].duration);
+    setPlan({ ...plan, shots: balanced });
+    setDirtyShotIds((current) => [
+      ...new Set([...current, ...changed.map((shot) => shot.id)]),
+    ]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    setToast(`已按节奏比例调整 ${changed.length} 个镜头，总时长回到 ${evaluationInput.duration} 秒`);
+    window.setTimeout(() => setToast(''), 2400);
   };
 
   const reevaluate = () => {
@@ -602,6 +862,7 @@ export default function Home() {
     const nextVersion = createPlanVersion(evaluatedPlan, nextNumber, 'reevaluation', editedShots);
     setPlan(evaluatedPlan);
     setDirtyShotIds([]);
+    setStructureDirty(false);
     setLastEvaluationChange({
       before: previousScore,
       after: evaluatedPlan.evaluation.totalScore,
@@ -619,6 +880,7 @@ export default function Home() {
   const restoreVersion = (version: PlanVersion) => {
     setPlan(structuredClone(version.plan));
     setDirtyShotIds([]);
+    setStructureDirty(false);
     setLastEvaluationChange(null);
     setActiveVersionId(version.id);
     setTab('overview');
@@ -659,33 +921,50 @@ export default function Home() {
     window.setTimeout(() => setToast(''), 2400);
   };
 
-  const applyReferencesToCurrentPlan = () => {
+  /**
+   * 重新跑一次确定性编译层：补齐机械约束、同步参考素材规则，然后重新评测。
+   * 两个入口共用同一条链路，因此「一键修复」和「同步参考素材」的行为完全一致，
+   * 补了什么都会写进 compileReport 供页面逐条展示。
+   */
+  const recompilePlan = (intent: 'repair' | 'references') => {
     if (!plan) return;
     const previousScore = plan.evaluation.totalScore;
-    const compiled = compileDirectorPlan(
-      evaluationInput,
-      plan,
-      toReferenceContexts(referenceAssets),
-    );
-    const evaluatedPlan = applyDynamicEvaluation(evaluationInput, compiled);
+    const references = toReferenceContexts(referenceAssets);
+    const result = compileDirectorPlan(evaluationInput, plan, references);
+    const evaluatedPlan = applyDynamicEvaluation(evaluationInput, result.plan);
+    const report = buildCompileReport({
+      input: evaluationInput,
+      rawPlan: plan,
+      result,
+      compiledScore: evaluatedPlan.evaluation.totalScore,
+      engine: mode ?? 'offline',
+    });
+    const editedShots = new Set(
+      result.patches.map((patch) => patch.shotId).filter((id): id is string => Boolean(id)),
+    ).size;
     const nextNumber = (versions[versions.length - 1]?.number ?? 0) + 1;
-    const nextVersion = createPlanVersion(
-      evaluatedPlan,
-      nextNumber,
-      'reevaluation',
-      evaluatedPlan.shots.length,
-    );
+    const nextVersion = createPlanVersion(evaluatedPlan, nextNumber, 'reevaluation', editedShots);
+
     setPlan(evaluatedPlan);
     setDirtyShotIds([]);
+    setStructureDirty(false);
+    setLastCompileReport(report);
     setLastEvaluationChange({
       before: previousScore,
       after: evaluatedPlan.evaluation.totalScore,
-      editedShots: evaluatedPlan.shots.length,
+      editedShots,
     });
     setVersions((current) => [...current, nextVersion].slice(-MAX_WORKSPACE_VERSIONS));
     setActiveVersionId(nextVersion.id);
-    setTab('shots');
-    setToast(`已把 ${toReferenceContexts(referenceAssets).length} 份参考规则同步到全部镜头`);
+
+    const fixes = report.patches.filter((patch) => patch.kind === 'fix').length;
+    if (intent === 'references') {
+      setTab('shots');
+      setToast(`已把 ${references.length} 份参考规则同步到全部镜头`);
+    } else {
+      setTab('evaluation');
+      setToast(fixes > 0 ? `已补齐 ${fixes} 处机械约束` : '所有机械约束本来就已满足，未做修改');
+    }
     window.setTimeout(() => setToast(''), 2400);
   };
 
@@ -728,7 +1007,7 @@ export default function Home() {
     <main className="min-h-screen bg-[#f5f4ef] text-[#22211f]">
       <header className="sticky top-0 z-30 border-b border-black/8 bg-[#f5f4ef]/92 px-5 py-3 backdrop-blur-xl md:px-8">
         <div className="mx-auto flex max-w-[1540px] items-center justify-between gap-4">
-          <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div></div>
+          <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#1f4f45] text-sm font-bold text-white">镜</span><div><p className="text-[15px] font-semibold tracking-tight">镜策 FramePilot</p><p className="text-[10px] text-black/40">AI 短视频分镜导演</p></div><ProjectSwitcher projects={projects} activeId={workspaceId} busy={!workspaceReady} onSwitch={switchProject} onCreate={createProject} onRename={renameProject} onDelete={(id) => void deleteProject(id)} /></div>
           <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-black/8 bg-white px-3 py-1.5 text-[11px] text-black/45">不消耗视频额度</span><span className={`rounded-full px-3 py-1.5 text-[11px] ${saveStatus === 'error' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{saveStatus === 'loading' ? '正在恢复工作区' : saveStatus === 'saving' ? '正在自动保存' : saveStatus === 'error' ? '自动保存异常' : saveBackend === 'browser' ? '浏览器本地保存' : '工作区已保存'}</span>{aiStatus && <span title={`${aiStatus.provider} · ${aiStatus.model}`} className={`rounded-full px-3 py-1.5 text-[11px] ${aiStatus.configured ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#fff0e7] text-[#a44d28]'}`}>{aiStatus.configured ? '大模型已接入' : '待配置本地 API Key'}</span>}{mode && <span className={`rounded-full px-3 py-1.5 text-[11px] ${mode === 'ai' ? 'bg-[#dfece5] text-[#1f4f45]' : 'bg-[#eeeae1] text-black/45'}`}>{mode === 'ai' ? 'AI Agent 在线' : '离线导演引擎'}</span>}</div>
           <div className="relative"><button onClick={() => setExportOpen((current) => !current)} disabled={!plan || evaluationStale} title={evaluationStale ? '请先重新评测修改后的方案' : undefined} aria-expanded={exportOpen} className="rounded-xl border border-black/10 bg-white px-4 py-2 text-xs font-semibold transition hover:border-black/20 disabled:cursor-not-allowed disabled:opacity-35">导出制作包 ▾</button>{exportOpen && <div className="absolute right-0 top-11 z-50 w-52 overflow-hidden rounded-2xl border border-black/10 bg-white p-2 shadow-2xl">{exportArtifacts.map((artifact) => <button key={artifact.id} onClick={() => exportPlan(artifact)} className="block w-full rounded-xl px-3 py-2.5 text-left text-xs text-black/60 transition hover:bg-[#edf3ef] hover:text-[#1f4f45]">{artifact.label}<span className="float-right text-[9px] uppercase text-black/30">.{artifact.extension}</span></button>)}</div>}</div>
         </div>
@@ -740,13 +1019,52 @@ export default function Home() {
           <p className="mt-2 text-xs leading-5 text-black/42">先验证脚本、镜头和 Prompt 是否可执行，再决定把额度花在哪些镜头上。</p>
           {aiStatus && <ApiKeySetup status={aiStatus} onStatusChange={setAiStatus} />}
 
-          <label className="mt-5 block"><FieldLabel>你想拍什么？</FieldLabel><textarea value={form.idea} onChange={(event) => updateForm('idea', event.target.value)} className="min-h-32 w-full resize-y rounded-2xl border border-black/10 bg-[#faf9f6] p-4 text-sm leading-6 outline-none transition focus:border-[#1f4f45]/50 focus:ring-4 focus:ring-[#1f4f45]/8" /></label>
-          <div className="mt-4 grid grid-cols-2 gap-3"><SelectField label="发布平台" value={form.platform} options={['小红书', '抖音', 'TikTok']} onChange={(value) => updateForm('platform', value as DirectorInput['platform'])} /><SelectField label="目标时长" value={`${form.duration} 秒`} options={['15 秒', '20 秒', '30 秒']} onChange={(value) => updateForm('duration', Number(value.replace(' 秒', '')))} /></div>
+          <div className="mt-5">
+            <FieldLabel>从一个模板开始</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {briefTemplates.map((template) => {
+                const active = form.idea === template.input.idea;
+                return (
+                  <button
+                    key={template.id}
+                    onClick={() => setForm(template.input)}
+                    title={template.hint}
+                    aria-pressed={active}
+                    className={`rounded-xl border px-3 py-2 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-[#1f4f45]/40 bg-[#edf3ef] text-[#1f4f45]'
+                        : 'border-black/10 bg-white text-black/50 hover:border-black/25'
+                    }`}
+                  >
+                    {template.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[10px] leading-4 text-black/35">模板只填充下面的表单，随时可以改；点「生成」才会产出方案。</p>
+          </div>
+
+          <label className="mt-4 block"><FieldLabel>你想拍什么？</FieldLabel><textarea value={form.idea} onChange={(event) => updateForm('idea', event.target.value)} className="min-h-32 w-full resize-y rounded-2xl border border-black/10 bg-[#faf9f6] p-4 text-sm leading-6 outline-none transition focus:border-[#1f4f45]/50 focus:ring-4 focus:ring-[#1f4f45]/8" /></label>
+          <div className="mt-4 grid grid-cols-2 gap-3"><SelectField label="发布平台" value={form.platform} options={['小红书', '抖音', 'TikTok']} onChange={(value) => updateForm('platform', value as DirectorInput['platform'])} /><SelectField label="目标时长" value={`${form.duration} 秒`} options={['10 秒', '15 秒', '20 秒', '30 秒', '45 秒', '60 秒']} onChange={(value) => updateForm('duration', Number(value.replace(' 秒', '')))} /></div>
           <div className="mt-4"><SelectField label="创作目标" value={form.goal} options={['种草转化', '品牌展示', '知识分享', '故事表达']} onChange={(value) => updateForm('goal', value as DirectorInput['goal'])} /></div>
           <label className="mt-4 block"><FieldLabel>目标观众</FieldLabel><input value={form.audience} onChange={(event) => updateForm('audience', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label className="mt-4 block"><FieldLabel>视觉风格</FieldLabel><input value={form.style} onChange={(event) => updateForm('style', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-3 py-2.5 text-xs leading-5 text-[#8f4528]">{error}</p>}
-          <button onClick={generate} disabled={!workspaceReady || loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{!workspaceReady ? '正在恢复工作区…' : loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
+          <button onClick={() => (plan ? setRegenerateConfirm(true) : void generate())} disabled={!workspaceReady || loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{!workspaceReady ? '正在恢复工作区…' : loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
+          {regenerateConfirm && (
+            <div role="alertdialog" aria-label="确认重新生成方案" className="mt-3 rounded-2xl border border-[#c4663d]/25 bg-[#fff0e7] p-4">
+              <p className="text-xs font-semibold text-[#8f4528]">重新生成会丢弃当前方案的全部迭代记录</p>
+              <ul className="mt-2 space-y-1 text-[11px] leading-5 text-[#8f4528]/80">
+                <li>· {versions.length} 个方案版本将被重置为 V1</li>
+                <li>· {generationReviews.length} 条真实结果复盘记录将被清空</li>
+                <li>· 参考素材库和 Brief 会保留</li>
+              </ul>
+              <div className="mt-3 flex gap-2">
+                <button onClick={() => void generate()} className="flex-1 rounded-xl bg-[#c4663d] px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-[#a95131]">确认重新生成</button>
+                <button onClick={() => setRegenerateConfirm(false)} className="flex-1 rounded-xl border border-black/10 bg-white px-3 py-2.5 text-xs font-semibold text-black/55">取消</button>
+              </div>
+            </div>
+          )}
           <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '镜头拆解'], ['3', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
           {note && <p className="mt-4 border-t border-black/7 pt-4 text-[11px] leading-5 text-black/38">{note}</p>}
         </aside>
@@ -760,11 +1078,11 @@ export default function Home() {
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
-                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} uploadsEnabled={saveBackend === 'cloud'} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={applyReferencesToCurrentPlan} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? `${dirtyShotIds.length} 个镜头待重新评测` : '所有修改仅保存在当前页面'}</span></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
-                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} lastChange={lastEvaluationChange} onOpenResults={() => setTab('results')} />}
+                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
-                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} uploadsEnabled={saveBackend === 'cloud'} />}
+                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}
                 {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
               </div>
             </>

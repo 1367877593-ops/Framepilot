@@ -74,6 +74,22 @@ function promptsAreSeparated(shot: Shot) {
   return !/时长\d+(?:\.\d+)?秒|摄像机(?:推进|拉远|跟随|环绕)/.test(image);
 }
 
+/**
+ * 真实生成中最容易崩坏的两类要素。
+ * 刻意不收录「人物」这类泛词：短视频几乎每个镜头都会提到人，
+ * 命中率接近 100% 的规则等于没有规则，还会把「不安排人物动作」这种否定句误判为风险。
+ */
+const VOLATILE_SUBJECT = /手指|手部|双手|手掌|一只手|手心|液体|水流|咖啡液|茶汤|蒸汽|烟雾|火焰|头发|发丝/g;
+const VOLATILE_MOTION = /倒入|注入|倾倒|翻转|旋转|奔跑|跳舞|跳跃|挥动|抓取|口型|说话|张嘴|咀嚼/g;
+
+/** 列出镜头里命中的全部高波动要素，供扣分说明直接点名。 */
+function volatileElements(shot: Shot) {
+  const subjects = [...`${shot.visual}${shot.action}`.matchAll(VOLATILE_SUBJECT)].map((m) => m[0]);
+  // 运动类只看动作字段：静态画面里出现某个词不代表它真的会动。
+  const motions = [...shot.action.matchAll(VOLATILE_MOTION)].map((m) => m[0]);
+  return [...new Set([...subjects, ...motions])].slice(0, 4);
+}
+
 function analyzeShot(shot: Shot): ShotAnalysis {
   const issues: string[] = [];
   const actionOverloaded = actionSegmentCount(shot.action) > 2 || shot.action.length > 78;
@@ -82,9 +98,8 @@ function analyzeShot(shot: Shot): ShotAnalysis {
   const videoPromptComplete = videoPromptIsComplete(shot.videoPrompt);
   const negativePromptComplete = shot.negativePrompt.trim().length >= 12;
   const promptsSeparated = promptsAreSeparated(shot);
-  const physicalRisk = /手|手指|液体|水流|咖啡液|人物|多人|口型|跳舞|奔跑|旋转/.test(
-    `${shot.visual}${shot.action}`,
-  );
+  const volatile = volatileElements(shot);
+  const physicalRisk = volatile.length > 0;
   const voiceoverLength = shot.voiceover.replace(/[\s，,。；;：:、.!！?？]/g, '').length;
   const voiceoverOverloaded = voiceoverLength > Math.max(8, shot.duration * 5);
 
@@ -131,7 +146,7 @@ function analyzeShot(shot: Shot): ShotAnalysis {
   }
   if (physicalRisk) {
     score -= 6;
-    issues.push('含手部、液体或人物运动，真实生成稳定性需优先验证');
+    issues.push(`含${volatile.join('、')}等高波动要素，真实生成稳定性需优先验证`);
   }
 
   score = clamp(score);
@@ -381,7 +396,7 @@ function evaluatePlan(
     risks.push({
       level: '中',
       title: '高波动生成元素',
-      advice: `${physicalRiskShots.map((shot) => shot.title).join('、')}包含手部、液体或人物运动，建议优先做低成本首帧与短时长测试。`,
+      advice: `${physicalRiskShots.map((shot) => shot.title).join('、')}包含手部、流体、口型或快速运动等高波动要素，建议优先做低成本首帧与短时长测试。`,
     });
   }
   if (risks.length === 0) {

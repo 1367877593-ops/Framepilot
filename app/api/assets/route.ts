@@ -1,17 +1,9 @@
 import { NextResponse } from 'next/server';
+import { MAX_RESULT_ASSET_SIZE, RESULT_ASSET_TYPES } from '../../../lib/asset-types';
 import { getCloudflareEnv } from '../../../lib/cloudflare-env';
 import { UploadedAssetSchema } from '../../../lib/generation-review';
 import { WorkspaceIdSchema } from '../../../lib/workspace';
 
-const maxFileSize = 50 * 1024 * 1024;
-const supportedTypes = new Map([
-  ['image/jpeg', { mediaType: 'image' as const, extension: 'jpg' }],
-  ['image/png', { mediaType: 'image' as const, extension: 'png' }],
-  ['image/webp', { mediaType: 'image' as const, extension: 'webp' }],
-  ['video/mp4', { mediaType: 'video' as const, extension: 'mp4' }],
-  ['video/webm', { mediaType: 'video' as const, extension: 'webm' }],
-  ['video/quicktime', { mediaType: 'video' as const, extension: 'mov' }],
-]);
 
 export async function POST(request: Request) {
   if (process.env.VERCEL) {
@@ -24,7 +16,7 @@ export async function POST(request: Request) {
   const file = formData.get('file');
   const workspaceId = WorkspaceIdSchema.safeParse(formData.get('workspaceId'));
   const shotId = formData.get('shotId');
-  const fileType = file instanceof File ? supportedTypes.get(file.type) : undefined;
+  const fileType = file instanceof File ? RESULT_ASSET_TYPES.get(file.type) : undefined;
 
   if (!(file instanceof File) || !workspaceId.success || typeof shotId !== 'string' || !shotId) {
     return NextResponse.json({ error: '素材、工作区或镜头信息不完整。' }, { status: 400 });
@@ -32,7 +24,7 @@ export async function POST(request: Request) {
   if (!fileType) {
     return NextResponse.json({ error: '仅支持 JPG、PNG、WebP、MP4、WebM 和 MOV。' }, { status: 415 });
   }
-  if (file.size <= 0 || file.size > maxFileSize) {
+  if (file.size <= 0 || file.size > MAX_RESULT_ASSET_SIZE) {
     return NextResponse.json({ error: '素材大小必须在 50MB 以内。' }, { status: 413 });
   }
 
