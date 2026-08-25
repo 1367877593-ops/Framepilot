@@ -447,6 +447,8 @@ export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
       },
       prompts: { image: { en: '', zh: '' }, video: { en: '', zh: '' }, negative: { en: '', zh: '' } },
       lockedVariant: null,
+      isCoverFrame: false,
+      look: null,
       variantBase: null,
     };
 

@@ -12,6 +12,7 @@ import {
   pickText,
   type DirectorInput,
   type Shot,
+  type ShotLook,
   type ShotMotion,
   type ShotPrompt,
   type StyleBible,
@@ -97,18 +98,32 @@ function ambientList(motion: ShotMotion, lang: PromptLang) {
   return list.filter((item) => item.trim().length > 0);
 }
 
-function lensClause(bible: StyleBible) {
+function lensClause(bible: StyleBible, look?: ShotLook | null) {
+  if (look && look.lensSet.length > 0) return look.lensSet.join(', ');
   const lens = bible.lensSet.length > 0 ? bible.lensSet : DEFAULT_LENS;
   return lens.join(', ');
 }
 
-/** 视觉基调三件套（色板 / 光线 / 质感），泛化词在这里就地展开。 */
-function styleClauses(bible: StyleBible, input: DirectorInput, lang: PromptLang) {
-  const palette = trimTail(expandVagueTerms(pickText(bible.palette, bible.paletteEn, lang), lang).text);
-  const lighting = trimTail(expandVagueTerms(pickText(bible.lighting, bible.lightingEn, lang), lang).text);
-  const texture = trimTail(expandVagueTerms(pickText(bible.texture, bible.textureEn, lang), lang).text);
-  const style = trimTail(expandVagueTerms(input.style, lang).text);
-  return { palette, lighting, texture, style };
+/**
+ * 视觉基调三件套（色板 / 光线 / 质感），泛化词在这里就地展开。
+ * 镜头带 look 覆盖时，逐字段取覆盖值——只填了光线就只覆盖光线，
+ * 其余仍然继承全片，避免「一开覆盖就要把四项全填一遍」。
+ */
+function styleClauses(bible: StyleBible, input: DirectorInput, lang: PromptLang, look?: ShotLook | null) {
+  const pick = (
+    zhKey: 'palette' | 'lighting' | 'texture',
+    enKey: 'paletteEn' | 'lightingEn' | 'textureEn',
+  ) => {
+    const zh = look?.[zhKey]?.trim() ? look[zhKey] : bible[zhKey];
+    const en = look?.[enKey]?.trim() ? look[enKey] : bible[enKey];
+    return trimTail(expandVagueTerms(pickText(zh, en, lang), lang).text);
+  };
+  return {
+    palette: pick('palette', 'paletteEn'),
+    lighting: pick('lighting', 'lightingEn'),
+    texture: pick('texture', 'textureEn'),
+    style: trimTail(expandVagueTerms(input.style, lang).text),
+  };
 }
 
 /**
@@ -121,7 +136,7 @@ export function compileImagePrompt(context: CompileContext, lang: PromptLang) {
   const preset = context.preset ?? DEFAULT_PRESET;
   const tagged = modelPresets[preset].syntaxStyle === 'tagged';
   const subject = trimTail(expandVagueTerms(pickText(shot.visual, shot.visualEn, lang), lang).text);
-  const { palette, lighting, texture, style } = styleClauses(bible, input, lang);
+  const { palette, lighting, texture, style } = styleClauses(bible, input, lang, shot.look);
 
   if (lang === 'en') {
     // 英文版不写 Brief 里的风格原文：那是一句中文输入，粘进英文 Prompt 只会
@@ -132,7 +147,7 @@ export function compileImagePrompt(context: CompileContext, lang: PromptLang) {
       `Lighting: ${lighting}`,
       `Color: ${palette}`,
       `Texture: ${texture}`,
-      `Lens: ${lensClause(bible)}`,
+      `Lens: ${lensClause(bible, shot.look)}`,
       ASPECT_EN,
       'Static first frame, no camera movement, no motion blur',
     ];
@@ -149,7 +164,7 @@ export function compileImagePrompt(context: CompileContext, lang: PromptLang) {
     `色彩：${palette}`,
     `质感：${texture}`,
     `风格：${style}`,
-    `镜头：${lensClause(bible)}`,
+    `镜头：${lensClause(bible, shot.look)}`,
     `画幅：${ASPECT_ZH}`,
     '静态首帧，不含摄像机运动与运动模糊',
   ];
@@ -178,7 +193,7 @@ export function compileVideoPrompt(context: CompileContext, lang: PromptLang) {
   const start = trimTail(pickText(motion.temporalArc.start, motion.temporalArc.startEn, lang));
   const end = trimTail(pickText(motion.temporalArc.end, motion.temporalArc.endEn, lang));
   const ambient = ambientList(motion, lang);
-  const { palette, lighting } = styleClauses(bible, input, lang);
+  const { palette, lighting } = styleClauses(bible, input, lang, shot.look);
 
   if (lang === 'en') {
     const framing = framingToEnglish(shot.framing);
@@ -192,7 +207,7 @@ export function compileVideoPrompt(context: CompileContext, lang: PromptLang) {
       lines.push(`The action completes naturally within ${shot.duration} seconds.`);
     }
     if (ambient.length > 0) lines.push(`Ambient motion: ${ambient.join(', ')}.`);
-    lines.push(`Lighting: ${lighting}. Color: ${palette}. Lens: ${lensClause(bible)}.`);
+    lines.push(`Lighting: ${lighting}. Color: ${palette}. Lens: ${lensClause(bible, shot.look)}.`);
     lines.push(CONTINUITY_EN);
     if (context.previousEnd?.en) {
       lines.push(`${CONTINUITY_BLOCK_EN}the first frame continues directly from the previous shot's end state: ${context.previousEnd.en}`);
@@ -220,8 +235,8 @@ export function compileVideoPrompt(context: CompileContext, lang: PromptLang) {
   }
   lines.push(
     tagged
-      ? `【光影】光线：${lighting}；色彩：${palette}；镜头：${lensClause(bible)}。`
-      : `光线：${lighting}；色彩：${palette}；镜头：${lensClause(bible)}。`,
+      ? `【光影】光线：${lighting}；色彩：${palette}；镜头：${lensClause(bible, shot.look)}。`
+      : `光线：${lighting}；色彩：${palette}；镜头：${lensClause(bible, shot.look)}。`,
   );
   lines.push(tagged ? `【一致性】${CONTINUITY_ZH}。` : `${CONTINUITY_ZH}。`);
   if (context.previousEnd?.zh) {

@@ -5,7 +5,7 @@ import type { Issue } from '../../lib/issues';
 import { estimateTokens } from '../../lib/prompt-compiler';
 import { expandTerm, findVagueTerms } from '../../lib/prompt-lint';
 import type { ShotVariant } from '../../lib/shot-variants';
-import type { Shot, ShotMotion } from '../../lib/storyboard';
+import { emptyLook, type Shot, type ShotLook, type ShotMotion } from '../../lib/storyboard';
 import {
   CAMERA_AMPLITUDES,
   CAMERA_MOVES,
@@ -63,6 +63,7 @@ export function BilingualPromptPanel({
   onMotionChange,
   onLockVariant,
   onFixIssue,
+  onLookChange,
 }: {
   shot: Shot;
   issues: Issue[];
@@ -72,10 +73,14 @@ export function BilingualPromptPanel({
   onMotionChange: (patch: Partial<ShotMotion>) => void;
   onLockVariant: (variant: ShotVariant) => void;
   onFixIssue: (issue: Issue) => void;
+  onLookChange: (look: ShotLook | null) => void;
 }) {
   // 海外视频模型的训练语料以英文为主，指令遵循度更高，所以英文是默认主版。
   const [lang, setLang] = useState<Lang>('en');
+  // 结构化编辑是主路径，纯文本是逃生舱：直接改文本不会回写结构化字段。
+  const [mode, setMode] = useState<'fields' | 'text'>('fields');
   const motion = shot.motion;
+  const look = shot.look;
 
   const box = (slot: PromptSlot) => {
     const meta = slotMeta[slot];
@@ -123,8 +128,11 @@ export function BilingualPromptPanel({
         ) : (
           <textarea
             value={value}
+            readOnly={mode === 'fields'}
             onChange={(event) => onPromptChange(slot, lang, event.target.value)}
-            className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/60 outline-none"
+            className={`mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 outline-none ${
+              mode === 'fields' ? 'cursor-default text-black/45' : 'text-black/70'
+            }`}
           />
         )}
       </div>
@@ -287,14 +295,90 @@ export function BilingualPromptPanel({
         <IssueList issues={issues} onFix={onFixIssue} />
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 rounded-2xl border border-black/8 bg-white p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-xs font-semibold text-[#1f4f45]">视觉字段块</p>
+          <button
+            onClick={() => onLookChange(look ? null : emptyLook())}
+            className="text-[11px] text-black/45 underline-offset-2 transition hover:text-black hover:underline"
+          >
+            {look ? '恢复继承全片' : '覆盖此镜'}
+          </button>
+        </div>
+        {look ? (
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            {([
+              ['光线', 'lighting', 'lightingEn'],
+              ['色彩', 'palette', 'paletteEn'],
+              ['质感', 'texture', 'textureEn'],
+            ] as const).map(([label, zhKey, enKey]) => (
+              <div key={zhKey} className="grid gap-1.5">
+                <label className="block">
+                  <span className="text-[10px] uppercase tracking-[0.1em] text-black/35">{label}</span>
+                  <input
+                    value={look[zhKey]}
+                    placeholder="留空则继承全片"
+                    onChange={(event) => onLookChange({ ...look, [zhKey]: event.target.value })}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-xs outline-none focus:border-[#1f4f45]/50"
+                  />
+                </label>
+                <input
+                  value={look[enKey]}
+                  placeholder={`${label} · English`}
+                  onChange={(event) => onLookChange({ ...look, [enKey]: event.target.value })}
+                  className="w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-xs outline-none focus:border-[#1f4f45]/50"
+                />
+              </div>
+            ))}
+            <label className="block md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.1em] text-black/35">镜头设定 · 逗号分隔</span>
+              <input
+                value={look.lensSet.join(', ')}
+                placeholder="留空则继承全片，例：85mm, f/1.4, 24fps"
+                onChange={(event) =>
+                  onLookChange({
+                    ...look,
+                    lensSet: event.target.value.split(/[，,]/).map((item) => item.trim()).filter(Boolean).slice(0, 6),
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-xs outline-none focus:border-[#1f4f45]/50"
+              />
+            </label>
+          </div>
+        ) : (
+          <p className="mt-2 text-[11px] leading-5 text-black/40">
+            光线、色彩、质感与镜头设定继承全片视觉圣经。这个镜头需要例外时再覆盖——
+            覆盖只对填了的字段生效，留空的仍然继承。
+          </p>
+        )}
+      </div>
+
+      <div className="mt-4 flex items-center gap-2">
+        <div className="inline-flex rounded-lg border border-black/10 bg-white p-0.5">
+          {([['fields', '结构化'], ['text', '纯文本']] as const).map(([value, label]) => (
+            <button
+              key={value}
+              onClick={() => setMode(value)}
+              className={`rounded-md px-2.5 py-1 text-[11px] transition ${
+                mode === value ? 'bg-[#f2eee5] font-semibold text-black/70' : 'text-black/40 hover:text-black'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[10px] leading-4 text-black/35">
+          {mode === 'fields'
+            ? '改上面的字段块，两版 Prompt 立刻重新编译'
+            : '直接改 Prompt 文本是逃生舱，不会回写结构化字段'}
+        </p>
+      </div>
+
+      <div className="mt-3 grid gap-4 lg:grid-cols-2">
         {box('image')}
         {box('video')}
       </div>
       <div className="mt-4">{box('negative')}</div>
-      <p className="mt-2 text-[10px] leading-4 text-black/30">
-        直接改 Prompt 文本是逃生舱，不会回写结构化字段；改上面的动态语义才会重新编译两个语言版本。
-      </p>
     </div>
   );
 }

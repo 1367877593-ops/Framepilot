@@ -68,6 +68,24 @@ export const VariantBaseSchema = z.object({
   camera: z.string().max(200),
 });
 
+/**
+ * 单镜视觉覆盖。
+ *
+ * 光线、色彩、镜头、风格默认继承全片视觉圣经——那正是「全局设定继承」
+ * 这条硬规则要保的东西。但总有一两个镜头需要例外（回忆镜降饱和、
+ * 产品特写换微距），所以给一个显式的覆盖层，而不是让用户去改全局。
+ * null 表示这个镜头老老实实继承全片。
+ */
+export const ShotLookSchema = z.object({
+  lighting: z.string().max(400).default(''),
+  lightingEn: z.string().max(400).default(''),
+  palette: z.string().max(400).default(''),
+  paletteEn: z.string().max(400).default(''),
+  texture: z.string().max(400).default(''),
+  textureEn: z.string().max(400).default(''),
+  lensSet: z.array(z.string().max(60)).max(6).default([]),
+});
+
 export const ShotSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -95,6 +113,10 @@ export const ShotSchema = z.object({
   prompts: ShotPromptSchema.prefault({}),
   /** 用户锁定的变体；null 表示还没在 A/B 之间做选择 */
   lockedVariant: z.enum(['A', 'B']).nullable().default(null),
+  /** 是否被指定为封面帧候选。一条片子只应有一个。 */
+  isCoverFrame: z.boolean().default(false),
+  /** 单镜视觉覆盖；null 表示继承全片 */
+  look: ShotLookSchema.nullable().default(null),
   /**
    * 锁定变体前的原始快照。
    *
@@ -149,12 +171,14 @@ export type TemporalArc = z.infer<typeof TemporalArcSchema>;
 export type ShotMotion = z.infer<typeof ShotMotionSchema>;
 export type VariantBase = z.infer<typeof VariantBaseSchema>;
 export type ShotPrompt = z.infer<typeof ShotPromptSchema>;
+export type ShotLook = z.infer<typeof ShotLookSchema>;
 export type Shot = z.infer<typeof ShotSchema>;
 export type StyleBible = z.infer<typeof StyleBibleSchema>;
 export type StoryboardPlan = z.infer<typeof StoryboardPlanSchema>;
 
 export const emptyMotion = (): ShotMotion => ShotMotionSchema.parse({});
 export const emptyPrompts = (): ShotPrompt => ShotPromptSchema.parse({});
+export const emptyLook = (): ShotLook => ShotLookSchema.parse({});
 
 /**
  * 取某个语言版本的自由文本。

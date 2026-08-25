@@ -2,7 +2,6 @@ import type { Issue } from './issues';
 import { maxSecondsPerRun } from './generation-plan';
 import { DEFAULT_PRESET, type ModelPreset } from './model-presets';
 import type { Shot } from './storyboard';
-import { framingToEnglish } from './taxonomy';
 
 /**
  * 风险规则库。
@@ -14,13 +13,6 @@ import { framingToEnglish } from './taxonomy';
  * fix 直接改写 Shot 字段，由调用方重新编译 Prompt；只给文字建议的规则
  * 不该出现在这个文件里。
  */
-
-export type RiskFixAction =
-  | 'text-to-overlay'
-  | 'reframe-hands'
-  | 'split-shot'
-  | 'slow-camera'
-  | 'reframe-walking';
 
 const TEXT_IN_FRAME = /清晰的?文字|文案|标题|招牌|品牌名|logo|LOGO|字幕出现在画面|手写字/;
 const HAND_DETAIL = /手指|手部|双手|手掌|一只手|捏|倒水|注水|拿起|握住/;
@@ -149,68 +141,4 @@ export function detectRisks(shot: Shot, preset: ModelPreset = DEFAULT_PRESET): I
 
 export function detectPlanRisks(shots: Shot[], preset: ModelPreset = DEFAULT_PRESET) {
   return shots.flatMap((shot) => detectRisks(shot, preset));
-}
-
-/**
- * 执行一键修复。
- *
- * 只改结构化字段，不改 Prompt 文本——Prompt 由编译器重新渲染。
- * `split-shot` 返回 null，因为拆镜头会改变镜头数量，属于结构变更，
- * 由调用方走已有的拆分流程处理。
- */
-export function applyRiskFix(shot: Shot, action: RiskFixAction, payload?: Record<string, unknown>): Shot | null {
-  switch (action) {
-    case 'text-to-overlay':
-      return {
-        ...shot,
-        visual: shot.visual.replace(TEXT_IN_FRAME, '一块留白区域（文字后期叠加）'),
-        visualEn: shot.visualEn
-          ? `${shot.visualEn} (leave clean negative space here; text is added in post)`
-          : shot.visualEn,
-        // 判重要认准这条自己加的约束。默认负面项里本来就有「文字乱码」，
-        // 只查「文字」会误判成已经加过——那两件事不是一回事：
-        // 一个是别把字写歪，一个是画面里根本不要出现字。
-        negativePrompt: shot.negativePrompt.includes('任何文字')
-          ? shot.negativePrompt
-          : `${shot.negativePrompt}，任何文字、字母与数字`,
-      };
-
-    case 'reframe-hands': {
-      const framing = '过肩中近景';
-      return {
-        ...shot,
-        framing,
-        visual: `${shot.visual}（改为过肩视角，手部部分被遮挡）`,
-        visualEn: shot.visualEn
-          ? `${shot.visualEn}, shot over the shoulder with the hands partly occluded`
-          : `an over-the-shoulder ${framingToEnglish(framing)} with the hands partly occluded`,
-      };
-    }
-
-    case 'slow-camera':
-      return {
-        ...shot,
-        motion: {
-          ...shot.motion,
-          cameraSpeed: (payload?.value as Shot['motion']['cameraSpeed']) ?? 'medium',
-        },
-      };
-
-    case 'reframe-walking': {
-      const framing = '中景';
-      return {
-        ...shot,
-        framing,
-        visual: `${shot.visual}（改为背面跟拍，不拍正面全身）`,
-        visualEn: shot.visualEn
-          ? `${shot.visualEn}, following the subject from behind rather than a frontal full-body view`
-          : shot.visualEn,
-        motion: { ...shot.motion, camera: 'follow' },
-      };
-    }
-
-    case 'split-shot':
-      // 结构变更交给调用方，这里不动镜头数组。
-      return null;
-  }
 }
