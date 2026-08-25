@@ -62,6 +62,11 @@ export const ShotPromptSchema = z.object({
   negative: BilingualSchema.prefault({}),
 });
 
+export const VariantBaseSchema = z.object({
+  motion: ShotMotionSchema,
+  camera: z.string().max(200),
+});
+
 export const ShotSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -90,11 +95,14 @@ export const ShotSchema = z.object({
   /** 用户锁定的变体；null 表示还没在 A/B 之间做选择 */
   lockedVariant: z.enum(['A', 'B']).nullable().default(null),
   /**
-   * 锁定变体前的原始动态语义快照。
+   * 锁定变体前的原始快照。
+   *
    * 变体永远从这份快照派生，而不是从当前镜头派生——否则每锁一次 B，
    * 下一轮的 B 就会在上一个 B 的基础上再激进一档，一路漂到无法回头。
+   * 连运镜文案一起存：那是模型自己写的「轻微推进」，比词表里的
+   * 「向前推进」更具体，解锁时不能用通用说法把它冲掉。
    */
-  variantBase: ShotMotionSchema.nullable().default(null),
+  variantBase: VariantBaseSchema.nullable().default(null),
 });
 
 export const StyleBibleSchema = z.object({
@@ -136,6 +144,7 @@ export const StoryboardPlanSchema = z.object({
 export type DirectorInput = z.infer<typeof DirectorInputSchema>;
 export type TemporalArc = z.infer<typeof TemporalArcSchema>;
 export type ShotMotion = z.infer<typeof ShotMotionSchema>;
+export type VariantBase = z.infer<typeof VariantBaseSchema>;
 export type ShotPrompt = z.infer<typeof ShotPromptSchema>;
 export type Shot = z.infer<typeof ShotSchema>;
 export type StyleBible = z.infer<typeof StyleBibleSchema>;

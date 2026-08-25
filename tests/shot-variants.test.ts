@@ -49,14 +49,16 @@ test('短镜头不给强烈幅度：注定失败的选项不算选项', () => {
   assert.notEqual(bold.shot.motion.cameraAmplitude, 'dramatic');
 });
 
+const ctx = (bible: ReturnType<typeof plan>['styleBible']) => ({ bible, input });
+
 test('锁定变体后再次派生仍以原始快照为基准，不会一路漂走', () => {
   const compiled = plan();
   const original = compiled.shots[0];
   const [, bold] = buildShotVariants(original, compiled.styleBible, input);
 
-  const locked = lockVariant(original, bold);
+  const locked = lockVariant(original, bold, ctx(compiled.styleBible));
   assert.equal(locked.lockedVariant, 'B');
-  assert.deepEqual(locked.variantBase, original.motion);
+  assert.deepEqual(locked.variantBase, { motion: original.motion, camera: original.camera });
 
   // 从锁定后的镜头再派生，两个变体应与第一次完全一致
   const [safeAgain, boldAgain] = buildShotVariants(locked, compiled.styleBible, input);
@@ -70,17 +72,31 @@ test('再点一次同一个变体等于解锁，恢复到原始动态语义', ()
   const original = compiled.shots[0];
   const [, bold] = buildShotVariants(original, compiled.styleBible, input);
 
-  const locked = lockVariant(original, bold);
-  const restored = lockVariant(locked, bold);
+  const locked = lockVariant(original, bold, ctx(compiled.styleBible));
+  const restored = lockVariant(locked, bold, ctx(compiled.styleBible));
 
   assert.equal(restored.lockedVariant, null);
   assert.equal(restored.variantBase, null);
   assert.deepEqual(restored.motion, original.motion);
 });
 
+test('解锁会连 Prompt 一起重新编译，不留下「显示未锁定、用的却是变体 Prompt」的镜头', () => {
+  const compiled = plan();
+  const original = compiled.shots[0];
+  const [, bold] = buildShotVariants(original, compiled.styleBible, input);
+
+  const locked = lockVariant(original, bold, ctx(compiled.styleBible));
+  assert.notEqual(locked.prompts.video.en, original.prompts.video.en, '锁定应当改变 Prompt');
+
+  const restored = lockVariant(locked, bold, ctx(compiled.styleBible));
+  assert.equal(restored.prompts.video.en, original.prompts.video.en, 'Prompt 必须跟着回到原始');
+  assert.equal(restored.videoPrompt, original.videoPrompt);
+  assert.equal(restored.camera, original.camera);
+});
+
 test('未锁定过的镜头解锁是安全的空操作', () => {
   const compiled = plan();
-  const restored = unlockVariant(compiled.shots[0]);
+  const restored = unlockVariant(compiled.shots[0], ctx(compiled.styleBible));
   assert.equal(restored.lockedVariant, null);
   assert.deepEqual(restored.motion, compiled.shots[0].motion);
 });

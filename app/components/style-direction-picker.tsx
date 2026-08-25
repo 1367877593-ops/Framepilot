@@ -13,19 +13,18 @@ export type StyleChoice = { id: string; keywords: string[] };
 /** 色卡缩略图：用色板本身排出来，不调用任何图像模型，所以这一步是零成本的。 */
 function Swatch({ colors, active }: { colors: string[]; active: boolean }) {
   return (
-    <svg viewBox="0 0 120 68" className="h-16 w-full rounded-lg" aria-hidden="true">
+    <svg viewBox="0 0 120 14" preserveAspectRatio="none" className="h-3.5 w-full rounded" aria-hidden="true">
       {colors.map((color, index) => (
         <rect
           key={color + index}
           x={(120 / colors.length) * index}
           y={0}
           width={120 / colors.length}
-          height={68}
+          height={14}
           fill={color}
         />
       ))}
-      <circle cx={98} cy={20} r={9} fill={colors[0]} opacity={0.85} />
-      {active && <rect x={0} y={0} width={120} height={68} fill="none" stroke="#1f4f45" strokeWidth={3} />}
+      {active && <rect x={0.75} y={0.75} width={118.5} height={12.5} fill="none" stroke="#1f4f45" strokeWidth={1.5} />}
     </svg>
   );
 }
@@ -89,7 +88,7 @@ export function StyleDirectionPicker({
         </span>
       </div>
 
-      <div className="mt-4 grid gap-3 md:grid-cols-3">
+      <div className="mt-4 grid gap-2.5">
         {directions.map((direction) => {
           const active = direction.id === choice?.id;
           return (
@@ -98,28 +97,31 @@ export function StyleDirectionPicker({
               type="button"
               onClick={() => pick(direction)}
               disabled={disabled}
-              className={`rounded-2xl border p-3 text-left transition disabled:opacity-50 ${
+              className={`rounded-xl border p-2.5 text-left transition disabled:opacity-50 ${
                 active
                   ? 'border-[#1f4f45]/50 bg-[#f4f8f6] shadow-[0_10px_26px_rgba(31,79,69,.10)]'
                   : 'border-black/10 bg-white hover:border-black/25'
               }`}
             >
               <Swatch colors={direction.swatch} active={active} />
-              <p className="mt-2.5 text-sm font-semibold">{direction.name}</p>
+              <div className="mt-2 flex items-baseline gap-2">
+                <p className="text-[13px] font-semibold">{direction.name}</p>
+                {active && <span className="text-[10px] text-[#1f4f45]">已选</span>}
+              </div>
               <p className="mt-1 text-[11px] leading-5 text-black/45">{direction.positioning}</p>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {direction.keywords.slice(0, 4).map((keyword) => (
-                  <span key={keyword} className="rounded-md bg-[#f2eee5] px-1.5 py-0.5 text-[10px] text-black/50">
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {direction.keywords.slice(0, 3).map((keyword) => (
+                  <span key={keyword} className="rounded bg-[#f2eee5] px-1.5 py-0.5 text-[10px] leading-4 text-black/50">
                     {keyword}
                   </span>
                 ))}
-                {direction.keywords.length > 4 && (
-                  <span className="px-1 py-0.5 text-[10px] text-black/30">
-                    +{direction.keywords.length - 4}
+                {direction.keywords.length > 3 && (
+                  <span className="px-0.5 py-0.5 text-[10px] leading-4 text-black/30">
+                    +{direction.keywords.length - 3}
                   </span>
                 )}
               </div>
-              <p className="mt-2 text-[10px] leading-4 text-black/35">{platformFit(direction, input)}</p>
+              <p className="mt-1.5 text-[10px] leading-4 text-black/35">{platformFit(direction, input)}</p>
             </button>
           );
         })}

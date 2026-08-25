@@ -120,7 +120,7 @@ export function buildShotVariants(
   preset?: ModelPreset,
 ): [ShotVariant, ShotVariant] {
   // 永远从快照派生。没有快照说明还没锁过，当前镜头本身就是基准。
-  const base = shot.variantBase ?? shot.motion;
+  const base = shot.variantBase?.motion ?? shot.motion;
   const shotFromBase: Shot = { ...shot, motion: base };
   const current = base.camera;
   const upgrade = BOLD_UPGRADE[current] ?? {
@@ -153,17 +153,49 @@ export function buildShotVariants(
  * 锁定一个变体：写回镜头内容，同时把锁定前的动态语义存成快照。
  * 再次点击同一个变体等于解锁，恢复到快照。
  */
-export function lockVariant(shot: Shot, variant: ShotVariant): Shot {
-  if (shot.lockedVariant === variant.id) return unlockVariant(shot);
+export function lockVariant(
+  shot: Shot,
+  variant: ShotVariant,
+  context: { bible: StyleBible; input: DirectorInput; preset?: ModelPreset },
+): Shot {
+  if (shot.lockedVariant === variant.id) return unlockVariant(shot, context);
   return {
     ...variant.shot,
     id: shot.id,
     lockedVariant: variant.id,
-    variantBase: shot.variantBase ?? shot.motion,
+    variantBase: shot.variantBase ?? { motion: shot.motion, camera: shot.camera },
   };
 }
 
-export function unlockVariant(shot: Shot): Shot {
+/**
+ * 解锁并回到原始动态语义。
+ *
+ * 必须连 Prompt 一起重新编译：只还原 motion 会留下一个「显示未锁定、
+ * 用的却还是变体 B 的 Prompt」的镜头，而 Prompt 才是真正交出去的东西。
+ */
+export function unlockVariant(
+  shot: Shot,
+  context: { bible: StyleBible; input: DirectorInput; preset?: ModelPreset },
+): Shot {
   if (!shot.variantBase) return { ...shot, lockedVariant: null };
-  return { ...shot, motion: shot.variantBase, lockedVariant: null, variantBase: null };
+  const restored: Shot = {
+    ...shot,
+    motion: shot.variantBase.motion,
+    camera: shot.variantBase.camera,
+    lockedVariant: null,
+    variantBase: null,
+  };
+  const prompts = compileShotPrompts({
+    shot: restored,
+    bible: context.bible,
+    input: context.input,
+    preset: context.preset,
+  });
+  return {
+    ...restored,
+    prompts,
+    imagePrompt: prompts.image.zh,
+    videoPrompt: prompts.video.zh,
+    negativePrompt: prompts.negative.zh || restored.negativePrompt,
+  };
 }

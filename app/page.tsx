@@ -838,7 +838,11 @@ export default function Home() {
   const applyVariantLock = (id: string, variant: ShotVariant) => {
     setPlan((current) => current ? {
       ...current,
-      shots: current.shots.map((shot) => (shot.id === id ? lockVariant(shot, variant) : shot)),
+      shots: current.shots.map((shot) =>
+        shot.id === id
+          ? lockVariant(shot, variant, { bible: current.styleBible, input: evaluationInput })
+          : shot,
+      ),
     } : current);
     setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
     setActiveVersionId(null);
