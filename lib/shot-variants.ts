@@ -1,3 +1,4 @@
+import type { ConsistencyBible } from './consistency-bible';
 import { compileShotPrompts } from './prompt-compiler';
 import type { ModelPreset } from './model-presets';
 import type { DirectorInput, Shot, ShotPrompt, StyleBible } from './storyboard';
@@ -11,6 +12,14 @@ import { cameraTerms, type CameraAmplitude, type CameraMove } from './taxonomy';
  * 真实存在的取舍摆到台面上，而不是提供无限可能。
  */
 export type VariantId = 'A' | 'B';
+
+/** 重新编译 Prompt 需要的上下文，锁定与解锁共用。 */
+export type VariantContext = {
+  bible: StyleBible;
+  input: DirectorInput;
+  preset?: ModelPreset;
+  consistency?: ConsistencyBible;
+};
 
 export type ShotVariant = {
   id: VariantId;
@@ -68,9 +77,7 @@ const bumpAmplitude = (amplitude: CameraAmplitude, duration: number): CameraAmpl
 function buildVariant(
   id: VariantId,
   shot: Shot,
-  bible: StyleBible,
-  input: DirectorInput,
-  preset: ModelPreset | undefined,
+  context: VariantContext,
   overrides: { camera: CameraMove; amplitude: CameraAmplitude },
   riskLevel: Shot['riskLevel'],
   whyDifferent: string,
@@ -89,7 +96,13 @@ function buildVariant(
           : shot.motion.cameraSpeed,
     },
   };
-  const prompts = compileShotPrompts({ shot: next, bible, input, preset });
+  const prompts = compileShotPrompts({
+    shot: next,
+    bible: context.bible,
+    input: context.input,
+    preset: context.preset,
+    consistency: context.consistency,
+  });
   return {
     id,
     label,
@@ -113,12 +126,7 @@ function buildVariant(
  * 变体是镜头的纯函数，不进存档：一条 20 秒片子 5 个镜头，存两套完整 Prompt
  * 会让方案体积翻倍，而它们随时可以重新算出来。存档里只需要记「锁了哪个」。
  */
-export function buildShotVariants(
-  shot: Shot,
-  bible: StyleBible,
-  input: DirectorInput,
-  preset?: ModelPreset,
-): [ShotVariant, ShotVariant] {
+export function buildShotVariants(shot: Shot, context: VariantContext): [ShotVariant, ShotVariant] {
   // 永远从快照派生。没有快照说明还没锁过，当前镜头本身就是基准。
   const base = shot.variantBase?.motion ?? shot.motion;
   const shotFromBase: Shot = { ...shot, motion: base };
@@ -131,7 +139,7 @@ export function buildShotVariants(
   const riskNote = BOLD_RISK_NOTE[upgrade.camera];
 
   const safe = buildVariant(
-    'A', shotFromBase, bible, input, preset,
+    'A', shotFromBase, context,
     { camera: current, amplitude: SAFE_AMPLITUDE },
     shot.riskLevel === '高' ? '中' : shot.riskLevel,
     `构图常规、${cameraTerms[current].label}运镜幅度收到最小，生成成功率优先`,
@@ -139,7 +147,7 @@ export function buildShotVariants(
   );
 
   const bold = buildVariant(
-    'B', shotFromBase, bible, input, preset,
+    'B', shotFromBase, context,
     { camera: upgrade.camera, amplitude: boldAmplitude },
     boldAmplitude === 'dramatic' ? '高' : '中',
     `${upgrade.why}${riskNote ? `；代价是${riskNote}` : ''}`,
@@ -156,7 +164,7 @@ export function buildShotVariants(
 export function lockVariant(
   shot: Shot,
   variant: ShotVariant,
-  context: { bible: StyleBible; input: DirectorInput; preset?: ModelPreset },
+  context: VariantContext,
 ): Shot {
   if (shot.lockedVariant === variant.id) return unlockVariant(shot, context);
   return {
@@ -173,10 +181,7 @@ export function lockVariant(
  * 必须连 Prompt 一起重新编译：只还原 motion 会留下一个「显示未锁定、
  * 用的却还是变体 B 的 Prompt」的镜头，而 Prompt 才是真正交出去的东西。
  */
-export function unlockVariant(
-  shot: Shot,
-  context: { bible: StyleBible; input: DirectorInput; preset?: ModelPreset },
-): Shot {
+export function unlockVariant(shot: Shot, context: VariantContext): Shot {
   if (!shot.variantBase) return { ...shot, lockedVariant: null };
   const restored: Shot = {
     ...shot,
@@ -190,6 +195,7 @@ export function unlockVariant(
     bible: context.bible,
     input: context.input,
     preset: context.preset,
+    consistency: context.consistency,
   });
   return {
     ...restored,

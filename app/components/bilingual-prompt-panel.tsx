@@ -24,22 +24,30 @@ const slotMeta: Record<PromptSlot, { label: string; hint: string; accent: string
   negative: { label: '负面约束', hint: '明确禁止出现的失败项', accent: '#8c2929' },
 };
 
-function IssueList({ issues }: { issues: Issue[] }) {
+function IssueList({ issues, onFix }: { issues: Issue[]; onFix: (issue: Issue) => void }) {
   if (issues.length === 0) return null;
   return (
     <ul className="mt-3 space-y-1.5">
       {issues.map((issue) => (
         <li
           key={`${issue.code}-${issue.field}`}
-          className={`rounded-xl px-3 py-2 text-[11px] leading-5 ${
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl px-3 py-2 text-[11px] leading-5 ${
             issue.level === 'error'
               ? 'bg-[#f8dddd] text-[#8c2929]'
               : 'bg-[#fff0e7] text-[#8f4528]'
           }`}
         >
           <span className="font-semibold">{issue.level === 'error' ? '拦截' : '提示'}</span>
-          <span className="mx-1.5 opacity-40">·</span>
-          {issue.message}
+          <span className="opacity-40">·</span>
+          <span className="min-w-0 flex-1">{issue.message}</span>
+          {issue.autoFix && issue.autoFix.action !== 'expand-vague-term' && (
+            <button
+              onClick={() => onFix(issue)}
+              className="shrink-0 rounded-lg border border-current/30 bg-white/70 px-2 py-1 text-[10px] font-semibold transition hover:bg-white"
+            >
+              {issue.autoFix.label}
+            </button>
+          )}
         </li>
       ))}
     </ul>
@@ -54,6 +62,7 @@ export function BilingualPromptPanel({
   onPromptChange,
   onMotionChange,
   onLockVariant,
+  onFixIssue,
 }: {
   shot: Shot;
   issues: Issue[];
@@ -62,6 +71,7 @@ export function BilingualPromptPanel({
   onPromptChange: (slot: PromptSlot, lang: Lang, value: string) => void;
   onMotionChange: (patch: Partial<ShotMotion>) => void;
   onLockVariant: (variant: ShotVariant) => void;
+  onFixIssue: (issue: Issue) => void;
 }) {
   // 海外视频模型的训练语料以英文为主，指令遵循度更高，所以英文是默认主版。
   const [lang, setLang] = useState<Lang>('en');
@@ -274,7 +284,7 @@ export function BilingualPromptPanel({
             环境动态：{motion.ambientMotion.join('、')}
           </p>
         )}
-        <IssueList issues={issues} />
+        <IssueList issues={issues} onFix={onFixIssue} />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">

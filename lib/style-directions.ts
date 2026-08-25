@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ConsistencyBible } from './consistency-bible';
 import type { DirectorInput, StyleBible } from './storyboard';
 import type { CameraMove } from './taxonomy';
 
@@ -262,7 +263,7 @@ export function platformFit(direction: StyleDirection, input: DirectorInput) {
  * 不动一致性锁——那是跨镜头的主体约定，属于另一层。
  * 运镜倾向不强行覆盖已设计好的镜头，只作为建议随 Brief 传给模型。
  */
-export function applyStyleDirection<T extends { styleBible: StyleBible }>(
+export function applyStyleDirection<T extends { styleBible: StyleBible; consistency: ConsistencyBible }>(
   plan: T,
   direction: StyleDirection,
   keywords: string[] = [],
@@ -276,6 +277,21 @@ export function applyStyleDirection<T extends { styleBible: StyleBible }>(
       ...direction.bible,
       texture: `${direction.bible.texture}${suffix}`,
       consistencyLocks: plan.styleBible.consistencyLocks,
+    },
+    consistency: {
+      ...plan.consistency,
+      // 色板锚点直接用方向的色卡 hex：那是一组已经定好的具体颜色，
+      // 比让模型再描述一遍「低饱和米白」精确得多。
+      palette: plan.consistency.palette.primary
+        ? plan.consistency.palette
+        : {
+            primary: direction.swatch[0] ?? '',
+            secondary: direction.swatch[1] ?? '',
+            accent: direction.swatch[direction.swatch.length - 1] ?? '',
+          },
+      lightingRule: plan.consistency.lightingRule || direction.bible.lighting,
+      lightingRuleEn: plan.consistency.lightingRuleEn || direction.bible.lightingEn,
+      lensSet: plan.consistency.lensSet.length > 0 ? plan.consistency.lensSet : direction.bible.lensSet,
     },
   };
 }

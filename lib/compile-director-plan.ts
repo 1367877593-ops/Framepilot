@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { bibleHasContent, deriveConsistencyBible } from './consistency-bible';
 import { applyDynamicEvaluation } from './evaluate-storyboard';
+import type { ModelPreset } from './model-presets';
 import { compileShotPrompts } from './prompt-compiler';
 import type { DirectorInput, Shot, ShotMotion, StoryboardPlan } from './storyboard';
 import {
@@ -306,7 +308,24 @@ export function compileDirectorPlan(
     consistencyLocks,
   };
 
-  const shots = plan.shots.map((shot) => {
+  const consistency = deriveConsistencyBible({
+    styleBible,
+    references,
+    existing: plan.consistency,
+  });
+  const hasAnchors = bibleHasContent(consistency);
+  collector.checkpoint(hasAnchors, {
+    scope: '全局设定', shotId: null, field: '一致性锚点',
+    reason: '没有可逐字注入的实体锚点，跨镜头容易漂成不同的人和物',
+    change: '从视觉圣经与参考素材推导出光线规则、色板与镜头设定锚点',
+  });
+
+  // 顺序处理而不是 map：首尾帧衔接需要上一镜**编译后**的结束状态，
+  // 那是补齐过时间演进之后的值，不是模型原样输出的值。
+  const shots: Shot[] = [];
+  let previousEnd: { zh: string; en: string } | undefined;
+
+  for (const shot of plan.shots) {
     checkVisualEn(shot, collector);
     const motion = compileMotion(shot, collector);
     const negativePrompt = compileNegativePrompt(shot, collector);
@@ -320,6 +339,8 @@ export function compileDirectorPlan(
       bible: styleBible,
       input,
       referenceConstraint: referenceConstraint || undefined,
+      consistency: hasAnchors ? consistency : undefined,
+      previousEnd,
     });
     if (referenceConstraint) {
       collector.reference({
@@ -328,19 +349,24 @@ export function compileDirectorPlan(
       });
     }
 
-    return {
+    shots.push({
       ...withMotion,
       prompts,
       imagePrompt: prompts.image.zh,
       videoPrompt: prompts.video.zh,
       negativePrompt: prompts.negative.zh || negativePrompt,
+    });
+    previousEnd = {
+      zh: motion.temporalArc.end,
+      en: motion.temporalArc.endEn || motion.temporalArc.end,
     };
-  });
+  }
 
   const compiledPlan: StoryboardDraft = {
     ...plan,
     ...metadata,
     styleBible,
+    consistency,
     shots,
   };
 
@@ -359,20 +385,38 @@ export function compileDirectorPlan(
  * 量到的是「模型没写 Prompt」这件已知的事，不是模型的方案质量。
  * 两边都过同一个渲染器，差值才干净地等于补齐带来的收益。
  */
-export function renderPlanPrompts(input: DirectorInput, plan: StoryboardDraft): StoryboardDraft {
-  return {
-    ...plan,
-    shots: plan.shots.map((shot) => {
-      const prompts = compileShotPrompts({ shot, bible: plan.styleBible, input });
-      return {
-        ...shot,
-        prompts,
-        imagePrompt: prompts.image.zh,
-        videoPrompt: prompts.video.zh,
-        negativePrompt: prompts.negative.zh || shot.negativePrompt,
-      };
-    }),
-  };
+export function renderPlanPrompts(
+  input: DirectorInput,
+  plan: StoryboardDraft,
+  options: { preset?: ModelPreset } = {},
+): StoryboardDraft {
+  const consistency = bibleHasContent(plan.consistency) ? plan.consistency : undefined;
+  const shots: Shot[] = [];
+  let previousEnd: { zh: string; en: string } | undefined;
+
+  for (const shot of plan.shots) {
+    const prompts = compileShotPrompts({
+      shot,
+      bible: plan.styleBible,
+      input,
+      preset: options.preset,
+      consistency,
+      previousEnd,
+    });
+    shots.push({
+      ...shot,
+      prompts,
+      imagePrompt: prompts.image.zh,
+      videoPrompt: prompts.video.zh,
+      negativePrompt: prompts.negative.zh || shot.negativePrompt,
+    });
+    previousEnd = {
+      zh: shot.motion.temporalArc.end,
+      en: shot.motion.temporalArc.endEn || shot.motion.temporalArc.end,
+    };
+  }
+
+  return { ...plan, shots };
 }
 
 /**

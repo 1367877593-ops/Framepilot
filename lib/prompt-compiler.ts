@@ -1,5 +1,12 @@
 import { DEFAULT_PRESET, modelPresets, type ModelPreset } from './model-presets';
-import { REFERENCE_BLOCK } from './prompt-blocks';
+import { buildAnchorBlock, type ConsistencyBible } from './consistency-bible';
+import {
+  CONSISTENCY_BLOCK,
+  CONSISTENCY_BLOCK_EN,
+  CONTINUITY_BLOCK,
+  CONTINUITY_BLOCK_EN,
+  REFERENCE_BLOCK,
+} from './prompt-blocks';
 import { expandVagueTerms } from './prompt-lint';
 import {
   pickText,
@@ -26,7 +33,24 @@ export type CompileContext = {
   preset?: ModelPreset;
   /** 参考素材一致性规则（用户自己写的中文描述，两种语言共用同一份原文） */
   referenceConstraint?: string;
+  /** 全片共享的实体锚点。逐字注入，每个镜头拿到的是同一段文本。 */
+  consistency?: ConsistencyBible;
+  /** 上一镜的结束状态，用于首尾帧衔接；第一个镜头没有 */
+  previousEnd?: { zh: string; en: string };
 };
+
+/**
+ * 锚点段落。
+ *
+ * 用带标记的段落而不是普通句子：锚点会随 Bible 编辑反复重写，
+ * 只有带标记才能在下一轮编译时精确摘掉旧的那一段。
+ */
+function anchorSuffix(context: CompileContext, lang: PromptLang) {
+  if (!context.consistency) return '';
+  const block = buildAnchorBlock(context.consistency, lang);
+  const marker = lang === 'en' ? CONSISTENCY_BLOCK_EN : CONSISTENCY_BLOCK;
+  return block ? `\n\n${marker}${block}` : '';
+}
 
 /** 片段要拼进更长的句子里，自带的句末标点会拼出「。，」这种连标点。 */
 const trimTail = (value: string) => value.trim().replace(/[。．.，,；;、]+$/, '');
@@ -113,9 +137,10 @@ export function compileImagePrompt(context: CompileContext, lang: PromptLang) {
       'Static first frame, no camera movement, no motion blur',
     ];
     const head = tagged ? body.join('\n') : `${body.join('. ')}.`;
-    return context.referenceConstraint
+    const withReference = context.referenceConstraint
       ? `${head}\n\n${REFERENCE_BLOCK}${context.referenceConstraint}`
       : head;
+    return `${withReference}${anchorSuffix(context, 'en')}`;
   }
 
   const body = [
@@ -129,9 +154,10 @@ export function compileImagePrompt(context: CompileContext, lang: PromptLang) {
     '静态首帧，不含摄像机运动与运动模糊',
   ];
   const head = tagged ? body.join('\n') : `${body.join('。')}。`;
-  return context.referenceConstraint
+  const withReference = context.referenceConstraint
     ? `${head}\n\n${REFERENCE_BLOCK}${context.referenceConstraint}`
     : head;
+  return `${withReference}${anchorSuffix(context, 'zh')}`;
 }
 
 /**
@@ -168,8 +194,12 @@ export function compileVideoPrompt(context: CompileContext, lang: PromptLang) {
     if (ambient.length > 0) lines.push(`Ambient motion: ${ambient.join(', ')}.`);
     lines.push(`Lighting: ${lighting}. Color: ${palette}. Lens: ${lensClause(bible)}.`);
     lines.push(CONTINUITY_EN);
+    if (context.previousEnd?.en) {
+      lines.push(`${CONTINUITY_BLOCK_EN}the first frame continues directly from the previous shot's end state: ${context.previousEnd.en}`);
+    }
     if (context.referenceConstraint) lines.push(`${REFERENCE_BLOCK}${context.referenceConstraint}`);
-    return tagged ? lines.join('\n') : lines.join(' ');
+    const body = tagged ? lines.join('\n') : lines.join(' ');
+    return `${body}${anchorSuffix(context, 'en')}`;
   }
 
   const lines = [
@@ -194,12 +224,16 @@ export function compileVideoPrompt(context: CompileContext, lang: PromptLang) {
       : `光线：${lighting}；色彩：${palette}；镜头：${lensClause(bible)}。`,
   );
   lines.push(tagged ? `【一致性】${CONTINUITY_ZH}。` : `${CONTINUITY_ZH}。`);
+  if (context.previousEnd?.zh) {
+    lines.push(`${CONTINUITY_BLOCK}首帧直接承接上一镜的结束状态：${context.previousEnd.zh}`);
+  }
   if (context.referenceConstraint) {
     // 用统一的段落标记而不是普通句子：参考规则会被反复重写，
     // 只有带标记才能在下一轮编译时精确摘掉旧的那一段。
     lines.push(`${REFERENCE_BLOCK}${context.referenceConstraint}`);
   }
-  return tagged ? lines.join('\n') : lines.join('');
+  const body = tagged ? lines.join('\n') : lines.join('');
+  return `${body}${anchorSuffix(context, 'zh')}`;
 }
 
 export function compileNegativePrompt(context: CompileContext, lang: PromptLang) {

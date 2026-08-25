@@ -1,3 +1,4 @@
+import { emptyConsistencyBible } from './consistency-bible';
 import { applyDynamicEvaluation } from './evaluate-storyboard';
 import { compileShotPrompts } from './prompt-compiler';
 import { MAX_SHOT_COUNT, MIN_SHOT_COUNT, SHOT_MAX_DURATION, SHOT_MIN_DURATION } from './shot-timing';
@@ -469,6 +470,9 @@ export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
     structure: '3秒建立钩子，中段用单动作镜头推进，结尾回收情绪与品牌记忆。',
     audienceInsight: `${input.audience}更容易被具体细节和真实氛围吸引，避免直接堆叠卖点。`,
     styleBible,
+    // 离线引擎不编造人物与道具锚点：那些应当来自用户上传的参考素材，
+    // 或者模型对具体 Brief 的理解。这里只留一份空壳，由编译层补齐能补的部分。
+    consistency: emptyConsistencyBible(),
     shots,
   };
 

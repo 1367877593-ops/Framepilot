@@ -48,6 +48,12 @@ import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type 
 import { BilingualPromptPanel } from './components/bilingual-prompt-panel';
 import { StyleDirectionPicker, type StyleChoice } from './components/style-direction-picker';
 import { buildShotVariants, lockVariant, type ShotVariant } from '../lib/shot-variants';
+import { GenerationPlanPanel } from './components/generation-plan-panel';
+import { ConsistencyBiblePanel } from './components/consistency-bible-panel';
+import { renderPlanPrompts } from '../lib/compile-director-plan';
+import { DEFAULT_PRESET, type ModelPreset } from '../lib/model-presets';
+import { applyRiskFix, detectPlanRisks, type RiskFixAction } from '../lib/risk-rules';
+import type { ConsistencyBible } from '../lib/consistency-bible';
 import { validateShotPrompts } from '../lib/motion-validator';
 import { compileShotPrompts } from '../lib/prompt-compiler';
 import type { Issue } from '../lib/issues';
@@ -291,6 +297,7 @@ function ShotCard({
   onPromptChange,
   onMotionChange,
   onLockVariant,
+  onFixIssue,
 }: {
   shot: Shot;
   index: number;
@@ -303,6 +310,7 @@ function ShotCard({
   onPromptChange: (slot: 'image' | 'video' | 'negative', lang: 'en' | 'zh', value: string) => void;
   onMotionChange: (patch: Partial<Shot['motion']>) => void;
   onLockVariant: (variant: ShotVariant) => void;
+  onFixIssue: (issue: Issue) => void;
   onSplit: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
@@ -346,6 +354,7 @@ function ShotCard({
               onPromptChange={onPromptChange}
               onMotionChange={onMotionChange}
               onLockVariant={onLockVariant}
+              onFixIssue={onFixIssue}
             />
           </div>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
@@ -497,6 +506,10 @@ export default function Home() {
   const [form, setForm] = useState<DirectorInput>(initialInput);
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
   const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
+  const [modelPreset, setModelPreset] = useState<ModelPreset>(DEFAULT_PRESET);
+  /** null 表示全选；用户可以只勾选部分镜头，未勾选的不计入生成成本 */
+  const [generationSelection, setGenerationSelection] = useState<string[] | null>(null);
+  const [bibleDirty, setBibleDirty] = useState(false);
   /** 分镜之前选定的视觉方向。null 表示用户跳过，交给 Agent 自己定。 */
   const [styleChoice, setStyleChoice] = useState<StyleChoice | null>(null);
   const [styleSkipped, setStyleSkipped] = useState(false);
@@ -783,15 +796,59 @@ export default function Home() {
   const shotVariants = useMemo(() => {
     if (!plan) return new Map<string, [ShotVariant, ShotVariant]>();
     return new Map(
-      plan.shots.map((shot) => [shot.id, buildShotVariants(shot, plan.styleBible, evaluationInput)]),
+      plan.shots.map((shot) => [
+        shot.id,
+        buildShotVariants(shot, {
+          bible: plan.styleBible,
+          input: evaluationInput,
+          consistency: plan.consistency,
+        }),
+      ]),
     );
   }, [plan, evaluationInput]);
 
   /** 动态语义与泛化词校验：跟着方案走，改一处就整片重算。 */
   const promptIssues = useMemo<Issue[]>(
-    () => (plan ? validateShotPrompts(plan.shots) : []),
-    [plan],
+    () => (plan ? [...validateShotPrompts(plan.shots), ...detectPlanRisks(plan.shots, modelPreset)] : []),
+    [plan, modelPreset],
   );
+
+  /** 换模型、改 Bible 都要整片重编译——两版 Prompt 与切片上限都会变。 */
+  const recompileAll = (next: { preset?: ModelPreset; consistency?: ConsistencyBible }) => {
+    setPlan((current) => {
+      if (!current) return current;
+      const withBible = next.consistency ? { ...current, consistency: next.consistency } : current;
+      return renderPlanPrompts(evaluationInput, withBible, {
+        preset: next.preset ?? modelPreset,
+      }) as typeof current;
+    });
+    setDirtyShotIds(plan ? plan.shots.map((shot) => shot.id) : []);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /** 一键修复：只改结构化字段，Prompt 交给编译器重新渲染。 */
+  const applyIssueFix = (issue: Issue) => {
+    if (!issue.autoFix || !issue.shotId) return;
+    if (issue.autoFix.action === 'split-shot') { splitShot(issue.shotId); return; }
+    if (issue.autoFix.action === 'expand-vague-term') return;
+
+    const shotId = issue.shotId;
+    setPlan((current) => {
+      if (!current) return current;
+      const shots = current.shots.map((shot) => {
+        if (shot.id !== shotId) return shot;
+        const fixed = applyRiskFix(shot, issue.autoFix!.action as RiskFixAction, issue.autoFix!.payload);
+        return fixed ?? shot;
+      });
+      return renderPlanPrompts(evaluationInput, { ...current, shots }, { preset: modelPreset }) as typeof current;
+    });
+    setDirtyShotIds((current) => current.includes(shotId) ? current : [...current, shotId]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    setToast('已按建议改写镜头，两版 Prompt 已重新编译');
+    window.setTimeout(() => setToast(''), 2400);
+  };
 
   const updateShot = (id: string, field: EditableShotField, value: string | number) => {
     setPlan((current) => current ? { ...current, shots: current.shots.map((shot) => shot.id === id ? { ...shot, [field]: value } : shot) } : current);
@@ -840,7 +897,11 @@ export default function Home() {
       ...current,
       shots: current.shots.map((shot) =>
         shot.id === id
-          ? lockVariant(shot, variant, { bible: current.styleBible, input: evaluationInput })
+          ? lockVariant(shot, variant, {
+              bible: current.styleBible,
+              input: evaluationInput,
+              consistency: current.consistency,
+            })
           : shot,
       ),
     } : current);
@@ -862,6 +923,7 @@ export default function Home() {
             shot: next,
             bible: current.styleBible,
             input: evaluationInput,
+            consistency: current.consistency,
           });
           return {
             ...next,
@@ -1207,8 +1269,8 @@ export default function Home() {
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
-                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} variants={shotVariants.get(shot.id)!} onLockVariant={(variant) => applyVariantLock(shot.id, variant)} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'references' && <div className="space-y-4"><ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />{plan && <ConsistencyBiblePanel bible={plan.consistency} onChange={(next) => { setPlan((current) => current ? { ...current, consistency: next } : current); setBibleDirty(true); }} onSyncAll={() => { recompileAll({ consistency: plan.consistency }); setBibleDirty(false); setToast('锚点已逐字同步到全部镜头的两版 Prompt'); window.setTimeout(() => setToast(''), 2400); }} dirty={bibleDirty} />}</div>}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><GenerationPlanPanel shots={plan.shots} preset={modelPreset} selectedIds={generationSelection} onPresetChange={(next) => { setModelPreset(next); recompileAll({ preset: next }); }} onToggleShot={(shotId) => setGenerationSelection((current) => { const base = current ?? plan.shots.map((shot) => shot.id); return base.includes(shotId) ? base.filter((id) => id !== shotId) : [...base, shotId]; })} onToggleAll={(selectAll) => setGenerationSelection(selectAll ? null : [])} /></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} variants={shotVariants.get(shot.id)!} onLockVariant={(variant) => applyVariantLock(shot.id, variant)} onFixIssue={applyIssueFix} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}

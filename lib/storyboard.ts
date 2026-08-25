@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ConsistencyBibleSchema } from './consistency-bible';
 import {
   CAMERA_AMPLITUDES,
   CAMERA_MOVES,
@@ -125,6 +126,8 @@ export const StoryboardPlanSchema = z.object({
   structure: z.string(),
   audienceInsight: z.string(),
   styleBible: StyleBibleSchema,
+  /** 全片共享的实体锚点，逐字注入每一条 Prompt */
+  consistency: ConsistencyBibleSchema.prefault({}),
   shots: z.array(ShotSchema).min(3).max(10),
   evaluation: z.object({
     totalScore: z.number().min(0).max(100),
