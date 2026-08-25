@@ -38,3 +38,6 @@ next-env.d.ts
 /.wrangler/
 /outputs/
 /work/
+
+# 本地开发工具配置，不进仓库
+.claude/
