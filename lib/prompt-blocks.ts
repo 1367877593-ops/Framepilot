@@ -8,11 +8,16 @@ export const NEXT_RUN_BLOCK = '【基于真实结果的下一轮约束】';
 
 const ALL_BLOCKS = [REFERENCE_BLOCK, NEXT_RUN_BLOCK];
 
-/** 匹配一段：从标记开始，到下一段标记之前或字符串结尾为止。 */
+/**
+ * 匹配一段：从标记开始，到下一段标记之前或字符串结尾为止。
+ *
+ * 标记前只吞空白，不吞句号分号——那些标点属于正文而不是分隔符。
+ * 连正文标点一起吞掉，会让「写回一次 Prompt 就少一个句号」变成可复现的缓慢腐蚀。
+ */
 function blockPattern(marker: string) {
   const others = ALL_BLOCKS.filter((block) => block !== marker);
   const stop = others.length > 0 ? `(?=${others.join('|')})|$` : '$';
-  return new RegExp(`[。；;\\s]*${marker}[\\s\\S]*?(?:${stop})`, 'g');
+  return new RegExp(`\\s*${marker}[\\s\\S]*?(?:${stop})`, 'g');
 }
 
 export function stripBlock(value: string, marker: string) {

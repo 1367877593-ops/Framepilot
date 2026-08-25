@@ -45,6 +45,10 @@ import {
 } from '../lib/reference-library';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
+import { BilingualPromptPanel } from './components/bilingual-prompt-panel';
+import { validateShotPrompts } from '../lib/motion-validator';
+import { compileShotPrompts } from '../lib/prompt-compiler';
+import type { Issue } from '../lib/issues';
 
 const ReferenceLibraryPanel = dynamic(() =>
   import('./components/reference-library-panel').then((module) => module.ReferenceLibraryPanel),
@@ -280,6 +284,9 @@ function ShotCard({
   canAdd,
   canRemove,
   evaluationStale,
+  issues,
+  onPromptChange,
+  onMotionChange,
 }: {
   shot: Shot;
   index: number;
@@ -287,6 +294,9 @@ function ShotCard({
   onSelect: () => void;
   onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
+  issues: Issue[];
+  onPromptChange: (slot: 'image' | 'video' | 'negative', lang: 'en' | 'zh', value: string) => void;
+  onMotionChange: (patch: Partial<Shot['motion']>) => void;
   onSplit: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
@@ -321,11 +331,15 @@ function ShotCard({
             <label><FieldLabel>转场 · 可编辑</FieldLabel><input value={shot.transition} onChange={(event) => onChange('transition', event.target.value)} className="w-full rounded-xl border border-black/10 bg-white px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           </div>
           <label className="mt-4 block"><FieldLabel>旁白 · 可编辑</FieldLabel><textarea value={shot.voiceover} onChange={(event) => onChange('voiceover', event.target.value)} className="min-h-20 w-full resize-y rounded-xl border border-black/10 bg-white p-3 text-sm leading-6 outline-none focus:border-[#1f4f45]/50" /></label>
-          <div className="mt-4 grid gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-black/8 bg-white p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#1f4f45]">图片 Prompt</p><button onClick={() => onCopy(shot.imagePrompt, '图片 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.imagePrompt} onChange={(event) => onChange('imagePrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
-            <div className="rounded-2xl border border-[#c4663d]/15 bg-[#fffaf6] p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#c4663d]">视频 Prompt</p><button onClick={() => onCopy(shot.videoPrompt, '视频 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.videoPrompt} onChange={(event) => onChange('videoPrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
+          <div className="mt-4">
+            <BilingualPromptPanel
+              shot={shot}
+              issues={issues}
+              onCopy={onCopy}
+              onPromptChange={onPromptChange}
+              onMotionChange={onMotionChange}
+            />
           </div>
-          <label className="mt-4 block rounded-xl border border-black/7 bg-white px-4 py-3"><FieldLabel>负面约束 · 可编辑</FieldLabel><textarea value={shot.negativePrompt} onChange={(event) => onChange('negativePrompt', event.target.value)} className="min-h-16 w-full resize-y bg-transparent text-xs leading-5 text-black/50 outline-none" /></label>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
 
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/7 pt-4">
@@ -751,11 +765,76 @@ export default function Home() {
     }
   };
 
+  /** 动态语义与泛化词校验：跟着方案走，改一处就整片重算。 */
+  const promptIssues = useMemo<Issue[]>(
+    () => (plan ? validateShotPrompts(plan.shots) : []),
+    [plan],
+  );
+
   const updateShot = (id: string, field: EditableShotField, value: string | number) => {
     setPlan((current) => current ? { ...current, shots: current.shots.map((shot) => shot.id === id ? { ...shot, [field]: value } : shot) } : current);
     setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
     setActiveVersionId(null);
     // 编译报告只描述最近一次编译；手动改动之后它就失效了，直到重新跑一次编译层。
+    setLastCompileReport(null);
+  };
+
+  /**
+   * 直接改 Prompt 文本是逃生舱：只写这一个语言版本，不回写结构化字段。
+   * 中文版同时镜像到 imagePrompt / videoPrompt，评测器与导出读的是那几个字段。
+   */
+  const updateShotPrompt = (
+    id: string,
+    slot: 'image' | 'video' | 'negative',
+    lang: 'en' | 'zh',
+    value: string,
+  ) => {
+    setPlan((current) => current ? {
+      ...current,
+      shots: current.shots.map((shot) => {
+        if (shot.id !== id) return shot;
+        const prompts = { ...shot.prompts, [slot]: { ...shot.prompts[slot], [lang]: value } };
+        const mirror = lang === 'zh'
+          ? {
+              image: { imagePrompt: value },
+              video: { videoPrompt: value },
+              negative: { negativePrompt: value },
+            }[slot]
+          : {};
+        return { ...shot, prompts, ...mirror };
+      }),
+    } : current);
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /** 改结构化动态语义会立刻重新编译两个语言版本——这正是分层的意义。 */
+  const updateShotMotion = (id: string, patch: Partial<Shot['motion']>) => {
+    setPlan((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        shots: current.shots.map((shot) => {
+          if (shot.id !== id) return shot;
+          const next = { ...shot, motion: { ...shot.motion, ...patch } };
+          const prompts = compileShotPrompts({
+            shot: next,
+            bible: current.styleBible,
+            input: evaluationInput,
+          });
+          return {
+            ...next,
+            prompts,
+            imagePrompt: prompts.image.zh,
+            videoPrompt: prompts.video.zh,
+            negativePrompt: prompts.negative.zh || next.negativePrompt,
+          };
+        }),
+      };
+    });
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
     setLastCompileReport(null);
   };
 
@@ -1079,7 +1158,7 @@ export default function Home() {
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
                 {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}

@@ -15,13 +15,11 @@ const input: DirectorInput = {
   style: '自然生活感，低饱和电影光影',
 };
 
-test('编译层只补齐机械约束并保留模型创意内容', () => {
+test('编译层重建 Prompt 文本但不改写模型的创意内容', () => {
   const draft = createFallbackPlan(input);
   draft.logline = '用通勤中的一个小意外证明杯子的可靠性';
   draft.audienceInsight = '观众更相信可观察的使用证据';
   draft.styleBible.consistencyLocks = [];
-  draft.shots[0].imagePrompt = '便携咖啡杯倒放在通勤包内，杯盖朝下，手机和钥匙在旁边';
-  draft.shots[0].videoPrompt = '人物轻轻晃动身体，杯身留在包内';
   draft.shots[0].negativePrompt = '';
 
   const compiled = compileDirectorPlan(input, draft).plan;
@@ -32,15 +30,27 @@ test('编译层只补齐机械约束并保留模型创意内容', () => {
   assert.match(compiled.audienceInsight, /种草转化/);
   assert.match(compiled.audienceInsight, /22到32岁的都市通勤者/);
   assert.ok(compiled.styleBible.consistencyLocks.length >= 3);
+
+  // Prompt 文本由结构化数据重新编译，机械约束必须齐全
   assert.match(first.imagePrompt, /远景|全景|中景|近景|特写|构图|景别/);
-  assert.match(first.imagePrompt, /自然生活感，低饱和电影光影/);
-  assert.match(first.imagePrompt, /9:16竖屏/);
-  assert.match(first.videoPrompt, /15秒|\d+秒/);
-  assert.match(first.videoPrompt, /摄像机|镜头|推进|固定|跟随|环绕|拉远/);
+  assert.match(first.imagePrompt, /自然生活感/);
+  assert.match(first.imagePrompt, /9:16/);
+  assert.match(first.videoPrompt, /\d+\s*秒/);
+  assert.match(first.videoPrompt, /摄像机|镜头|推进|固定|跟随|环绕|拉远|运镜/);
   assert.match(first.videoPrompt, /保持|稳定|不变|一致|不新增/);
   assert.ok(first.negativePrompt.length >= 12);
+
+  // 创意内容原样保留：编译层不发明画面，也不改写动作
   assert.equal(first.visual, draft.shots[0].visual);
   assert.equal(first.action, draft.shots[0].action);
+  assert.equal(first.voiceover, draft.shots[0].voiceover);
+  assert.equal(first.motion.subjectAction, draft.shots[0].motion.subjectAction);
+
+  // 双语同源产出，两版都不为空且不相等
+  assert.ok(first.prompts.video.en.length > 0);
+  assert.ok(first.prompts.video.zh.length > 0);
+  assert.notEqual(first.prompts.video.en, first.prompts.video.zh);
+  assert.equal(first.videoPrompt, first.prompts.video.zh, '中文镜像版应与 prompts.video.zh 一致');
 });
 
 test('编译后的完整 Prompt 可以通过静态动态分离硬检查', () => {
@@ -115,11 +125,19 @@ test('完整方案的自主达标率为满分且不产生任何补齐', () => {
 test('缺字段的方案会记录每一处补齐，并让编译前后的分数拉开差距', () => {
   const draft = createFallbackPlan(input);
   for (const shot of draft.shots) {
+    // 抹掉动态语义层与英文同源版本，模拟模型只写了中文静态描述
+    shot.negativePrompt = '';
+    shot.visualEn = '';
+    shot.motion.subjectAction = '';
+    shot.motion.subjectActionEn = '';
+    shot.motion.temporalArc = { start: '', end: '', startEn: '', endEn: '' };
+    shot.prompts = { image: { en: '', zh: '' }, video: { en: '', zh: '' }, negative: { en: '', zh: '' } };
     shot.imagePrompt = shot.visual;
     shot.videoPrompt = shot.action;
-    shot.negativePrompt = '';
   }
   draft.styleBible.consistencyLocks = [];
+  draft.styleBible.paletteEn = '';
+  draft.styleBible.lensSet = [];
 
   const result = compileDirectorPlan(input, draft);
   const report = buildCompileReport({
@@ -134,10 +152,12 @@ test('缺字段的方案会记录每一处补齐，并让编译前后的分数�
   assert.ok(report.autonomyRate < 100);
   assert.ok(report.rawScore < report.compiledScore, '编译后分数应当高于模型原始分');
   assert.equal(report.checkpointTotal - report.checkpointPassed, fixes.length);
-  assert.ok(fixes.some((patch) => patch.field === '图片 Prompt' && /画幅/.test(patch.reason)));
-  assert.ok(fixes.some((patch) => patch.field === '视频 Prompt' && /时长/.test(patch.reason)));
+  assert.ok(fixes.some((patch) => patch.field === '动态语义'), '应记录主体动作缺失');
+  assert.ok(fixes.some((patch) => patch.field === '时间演进'), '应记录时间演进缺失');
+  assert.ok(fixes.some((patch) => patch.field === '英文画面'), '应记录英文版缺失');
   assert.ok(fixes.some((patch) => patch.field === '负面 Prompt'));
   assert.ok(fixes.some((patch) => patch.field === '一致性锁' && patch.shotId === null));
+  assert.ok(fixes.some((patch) => patch.field === '镜头设定' && patch.shotId === null));
   assert.ok(fixes.every((patch) => patch.change.trim().length > 0));
 });
 

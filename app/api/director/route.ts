@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createAiAgentRun, createOfflineAgentRun } from '../../../lib/agent-run';
+import { takeAiQuota } from '../../../lib/rate-limit';
 import { getAiRuntimeConfig } from '../../../lib/ai-config';
 import {
   buildCompileReport,
@@ -59,6 +60,21 @@ export async function POST(request: Request) {
       mode: 'offline',
       note: '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。',
       agentRun: createOfflineAgentRun(runSeed(), 'missing-key'),
+    });
+  }
+
+  // 真实模型调用要花钱，而这个接口没有登录也没有验证码：先过闸门再打模型。
+  const quota = takeAiQuota(request);
+  if (!quota.allowed) {
+    const fallback = createFallbackPlan(directorInput);
+    const reason = quota.scope === 'ip' ? 'rate-limited' : 'daily-quota';
+    return NextResponse.json({
+      ...buildPlanPayload(directorInput, fallback, references, 'offline'),
+      mode: 'offline',
+      note: quota.scope === 'ip'
+        ? '短时间内生成得有点频繁，本次使用离线导演引擎。稍等几分钟即可恢复真实模型通道。'
+        : '演示版今日的真实模型额度已用完，本次使用离线导演引擎，评测与导出全部可用。',
+      agentRun: createOfflineAgentRun(runSeed(), reason),
     });
   }
 

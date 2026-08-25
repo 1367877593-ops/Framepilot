@@ -1,4 +1,5 @@
 import type { DirectorInput, Shot, StoryboardPlan } from './storyboard';
+import { FRAMING_EN_PATTERN, isStillCamera } from './taxonomy';
 
 type StoryboardDraft = Omit<StoryboardPlan, 'evaluation'>;
 type PlanLike = StoryboardDraft | StoryboardPlan;
@@ -15,6 +16,8 @@ type ShotAnalysis = {
   promptsSeparated: boolean;
   physicalRisk: boolean;
   voiceoverOverloaded: boolean;
+  motionComplete: boolean;
+  staticDead: boolean;
 };
 
 const clamp = (value: number, min = 0, max = 100) =>
@@ -49,21 +52,37 @@ function hasCameraConflict(camera: string) {
   return conflicts.some(([left, right]) => normalized.includes(left) && normalized.includes(right));
 }
 
+/**
+ * 以下检测一律中英双通道。
+ * 只认中文的正则会让选了 TikTok、用英文写 Prompt 的用户每一项都判不通过——
+ * 明明 Prompt 是完整的，页面却提示「缺少景别信息」。
+ */
+const FRAMING_PATTERN = /远景|全景|中景|近景|特写|构图|景别/;
+const VISUAL_DETAIL_PATTERN = /光|色|风格|质感|写实|插画|电影/;
+const VISUAL_DETAIL_EN_PATTERN = /light|colou?r|texture|grain|tone|contrast|palette|lens/i;
+const ASPECT_PATTERN = /9:16|16:9|1:1|竖屏|横屏|画幅|vertical|portrait|aspect ratio/i;
+const DURATION_PATTERN = /\d+(?:\.\d+)?\s*秒|时长|\d+(?:\.\d+)?\s*seconds?/i;
+const CAMERA_PATTERN = /推进|拉远|固定|跟随|环绕|镜头|摄像机|运镜/;
+const CAMERA_EN_PATTERN =
+  /camera|dolly|pan\s|tilt|truck|crane|orbit|handheld|tracking|push[- ]in|pull[- ]out|rack focus|static shot/i;
+const STABILITY_PATTERN = /稳定|保持|不变|一致|不新增|避免/;
+const STABILITY_EN_PATTERN = /unchanged|remains?|consistent|keep|do not add|stable|smooth|continuous/i;
+
 function imagePromptIsComplete(prompt: string) {
   return (
     prompt.trim().length >= 35 &&
-    /远景|全景|中景|近景|特写|构图|景别/.test(prompt) &&
-    /光|色|风格|质感|写实|插画|电影/.test(prompt) &&
-    /9:16|16:9|1:1|竖屏|横屏|画幅/.test(prompt)
+    (FRAMING_PATTERN.test(prompt) || FRAMING_EN_PATTERN.test(prompt)) &&
+    (VISUAL_DETAIL_PATTERN.test(prompt) || VISUAL_DETAIL_EN_PATTERN.test(prompt)) &&
+    ASPECT_PATTERN.test(prompt)
   );
 }
 
 function videoPromptIsComplete(prompt: string) {
   return (
     prompt.trim().length >= 40 &&
-    /\d+(?:\.\d+)?\s*秒|时长/.test(prompt) &&
-    /推进|拉远|固定|跟随|环绕|镜头|摄像机|运镜/.test(prompt) &&
-    /稳定|保持|不变|一致|不新增|避免/.test(prompt)
+    DURATION_PATTERN.test(prompt) &&
+    (CAMERA_PATTERN.test(prompt) || CAMERA_EN_PATTERN.test(prompt)) &&
+    (STABILITY_PATTERN.test(prompt) || STABILITY_EN_PATTERN.test(prompt))
   );
 }
 
@@ -71,7 +90,28 @@ function promptsAreSeparated(shot: Shot) {
   const image = normalize(shot.imagePrompt);
   const video = normalize(shot.videoPrompt);
   if (!image || !video || image === video) return false;
-  return !/时长\d+(?:\.\d+)?秒|摄像机(?:推进|拉远|跟随|环绕)/.test(image);
+  // 首帧描述里出现时长或摄像机运动，说明动静两层没分开。
+  // 「no camera movement」是排除句而不是运动指令，不算污染。
+  return !/时长\d+(?:\.\d+)?秒|摄像机(?:推进|拉远|跟随|环绕)/.test(image)
+    && !/overthe\d+seconds?|thecamera(?:dollies|pans|tracks|orbits|pushes|pulls)/i.test(image);
+}
+
+/** 动态语义三层是否写全：主体动作 + 起点终点两个不同状态。 */
+function motionIsComplete(shot: Shot) {
+  const motion = shot.motion;
+  const action = motion.subjectAction.trim() || motion.subjectActionEn.trim();
+  const arc = motion.temporalArc;
+  const zhArc = arc.start.trim() && arc.end.trim() && arc.start.trim() !== arc.end.trim();
+  const enArc = arc.startEn.trim() && arc.endEn.trim() && arc.startEn.trim() !== arc.endEn.trim();
+  return Boolean(action) && Boolean(zhArc || enArc);
+}
+
+/** 固定机位 + 无主体动作 + 无环境动态 = 一张会漂移的照片。 */
+function isStaticDead(shot: Shot) {
+  const motion = shot.motion;
+  const action = motion.subjectAction.trim() || motion.subjectActionEn.trim();
+  const ambient = [...motion.ambientMotion, ...motion.ambientMotionEn].filter((item) => item.trim());
+  return isStillCamera(motion.camera) && !action && ambient.length === 0;
 }
 
 /**
@@ -102,6 +142,8 @@ function analyzeShot(shot: Shot): ShotAnalysis {
   const physicalRisk = volatile.length > 0;
   const voiceoverLength = shot.voiceover.replace(/[\s，,。；;：:、.!！?？]/g, '').length;
   const voiceoverOverloaded = voiceoverLength > Math.max(8, shot.duration * 5);
+  const motionComplete = motionIsComplete(shot);
+  const staticDead = isStaticDead(shot);
 
   let score = 100;
   if (shot.duration < 1 || shot.duration > 8) {
@@ -148,10 +190,22 @@ function analyzeShot(shot: Shot): ShotAnalysis {
     score -= 6;
     issues.push(`含${volatile.join('、')}等高波动要素，真实生成稳定性需优先验证`);
   }
+  if (!motionComplete) {
+    score -= 12;
+    issues.push('缺少动态语义：没有写清主体动作，或起止状态相同等于这几秒什么都不发生');
+  }
+  if (staticDead) {
+    score -= 14;
+    issues.push('静帧风险：固定机位、无主体动作、无环境动态，生成结果会是一张轻微漂移的照片');
+  }
 
   score = clamp(score);
   const riskLevel: Shot['riskLevel'] =
-    cameraConflict || score < 60 ? '高' : actionOverloaded || physicalRisk || score < 84 ? '中' : '低';
+    cameraConflict || staticDead || score < 60
+      ? '高'
+      : actionOverloaded || physicalRisk || !motionComplete || score < 84
+        ? '中'
+        : '低';
 
   return {
     score,
@@ -165,6 +219,8 @@ function analyzeShot(shot: Shot): ShotAnalysis {
     promptsSeparated,
     physicalRisk,
     voiceoverOverloaded,
+    motionComplete,
+    staticDead,
   };
 }
 
@@ -204,6 +260,9 @@ function evaluatePlan(
       analysis.promptsSeparated,
   );
   const voiceoverComfortable = analyses.every((analysis) => !analysis.voiceoverOverloaded);
+  const motionSemanticsComplete = analyses.every(
+    (analysis) => analysis.motionComplete && !analysis.staticDead,
+  );
 
   const metadata = [
     plan.title,
@@ -311,6 +370,10 @@ function evaluatePlan(
       !analyses[index].promptsSeparated,
   );
   const physicalRiskShots = shots.filter((_, index) => analyses[index].physicalRisk);
+  const motionGapShots = shots.filter(
+    (_, index) => !analyses[index].motionComplete || analyses[index].staticDead,
+  );
+  const staticDeadShots = shots.filter((_, index) => analyses[index].staticDead);
   const denseVoiceoverShots = shots.filter((_, index) => analyses[index].voiceoverOverloaded);
 
   const hardChecks: StoryboardPlan['evaluation']['hardChecks'] = [
@@ -332,6 +395,13 @@ function evaluatePlan(
       detail: noCameraConflict
         ? '未发现同一镜头内互相抵消的运镜指令'
         : `${conflictShots.map((shot) => shot.title).join('、')}包含冲突运镜`,
+    },
+    {
+      label: '动态语义完整',
+      passed: motionSemanticsComplete,
+      detail: motionSemanticsComplete
+        ? '每个镜头都写明了运镜、主体动作与这几秒内的状态变化'
+        : `${motionGapShots.map((shot) => shot.title).join('、')}缺少主体动作、时间演进或任何运动来源`,
     },
     {
       label: '静态/动态 Prompt 分离',
@@ -369,6 +439,20 @@ function evaluatePlan(
       level: '中',
       title: '动作链可能降低成功率',
       advice: `将 ${overloadedShots.map((shot) => shot.title).join('、')} 拆成单一动作，或增加独立镜头承接。`,
+    });
+  }
+  if (staticDeadShots.length > 0) {
+    risks.push({
+      level: '高',
+      title: '静帧风险：镜头没有任何运动来源',
+      advice: `${staticDeadShots.map((shot) => shot.title).join('、')}是固定机位且没有主体动作与环境动态，视频模型会输出近似静止的画面。给这些镜头补一个主体动作，或至少补一层环境动态（蒸汽、光斑、帘布、浮尘）。`,
+    });
+  }
+  if (motionGapShots.length > staticDeadShots.length) {
+    risks.push({
+      level: '中',
+      title: '时间演进缺失',
+      advice: `${motionGapShots.map((shot) => shot.title).join('、')}没有写清这几秒的起点与终点状态，模型只能自行猜测运动幅度，多次生成结果方差会很大。`,
     });
   }
   if (promptGapShots.length > 0) {
