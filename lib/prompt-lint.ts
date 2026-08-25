@@ -140,6 +140,18 @@ export function lintPrompt(
   }));
 }
 
+/** 只展开指定的那一条规则，供 UI 的「点这个词就地展开」使用。 */
+export function expandTerm(text: string, code: string, lang: 'en' | 'zh') {
+  const term = VAGUE_TERMS.find((item) => item.code === code);
+  if (!term) return text;
+  const replacement = term.mode === 'drop' ? '' : lang === 'en' ? term.en : term.zh;
+  return text
+    .replace(termPattern(term), replacement)
+    .replace(/[，,、]\s*(?=[，,、。.])/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 /** 统计一份文本里还剩多少泛化词，验收标准要求全片为 0。 */
 export function countVagueTerms(text: string) {
   return findVagueTerms(text).length;

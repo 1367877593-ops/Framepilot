@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UploadedAssetSchema } from './generation-review';
+import { StyleDirectionChoiceSchema } from './style-directions';
 
 export const ReferenceRoleSchema = z.enum(['character', 'product', 'scene', 'style']);
 
@@ -34,6 +35,8 @@ export const DirectorRequestSchema = z.object({
   audience: z.string().min(2).max(120),
   style: z.string().min(2).max(120),
   references: z.array(ReferenceContextSchema).max(4).default([]),
+  /** 用户在分镜之前选定的视觉方向；未选时由模型自行决定 */
+  styleDirection: StyleDirectionChoiceSchema.nullable().default(null),
 });
 
 export type ReferenceRole = z.infer<typeof ReferenceRoleSchema>;

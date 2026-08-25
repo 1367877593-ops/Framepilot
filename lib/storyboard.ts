@@ -87,6 +87,14 @@ export const ShotSchema = z.object({
   issues: z.array(z.string()),
   motion: ShotMotionSchema.prefault({}),
   prompts: ShotPromptSchema.prefault({}),
+  /** 用户锁定的变体；null 表示还没在 A/B 之间做选择 */
+  lockedVariant: z.enum(['A', 'B']).nullable().default(null),
+  /**
+   * 锁定变体前的原始动态语义快照。
+   * 变体永远从这份快照派生，而不是从当前镜头派生——否则每锁一次 B，
+   * 下一轮的 B 就会在上一个 B 的基础上再激进一档，一路漂到无法回头。
+   */
+  variantBase: ShotMotionSchema.nullable().default(null),
 });
 
 export const StyleBibleSchema = z.object({

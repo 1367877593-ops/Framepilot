@@ -12,6 +12,12 @@ import { applyDynamicEvaluation } from '../../../lib/evaluate-storyboard';
 import { createFallbackPlan } from '../../../lib/fallback-director';
 import { DirectorRequestSchema } from '../../../lib/reference-library';
 import type { ReferenceContext } from '../../../lib/reference-library';
+import {
+  applyStyleDirection,
+  describeDirection,
+  findStyleDirection,
+  type StyleDirection,
+} from '../../../lib/style-directions';
 import type { DirectorInput, StoryboardPlan } from '../../../lib/storyboard';
 
 /**
@@ -23,12 +29,18 @@ function buildPlanPayload(
   rawPlan: Omit<StoryboardPlan, 'evaluation'> | StoryboardPlan,
   references: ReferenceContext[],
   engine: CompileReport['engine'],
+  direction: { direction: StyleDirection; keywords: string[] } | null = null,
 ) {
-  const result = compileDirectorPlan(input, rawPlan, references);
+  // 用户选定的视觉方向优先于模型自己发挥的视觉基调：
+  // 这一步的全部意义就是把「要哪一种」的决定权交回给用户。
+  const directed = direction
+    ? applyStyleDirection(rawPlan, direction.direction, direction.keywords)
+    : rawPlan;
+  const result = compileDirectorPlan(input, directed, references);
   const plan = applyDynamicEvaluation(input, result.plan);
   const compileReport = buildCompileReport({
     input,
-    rawPlan,
+    rawPlan: directed,
     result,
     compiledScore: plan.evaluation.totalScore,
     engine,
@@ -50,13 +62,15 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  const { references, ...directorInput } = parsed.data;
+  const { references, styleDirection, ...directorInput } = parsed.data;
+  const chosen = styleDirection ? findStyleDirection(styleDirection.id) : null;
+  const direction = chosen ? { direction: chosen, keywords: styleDirection?.keywords ?? [] } : null;
 
   const aiConfig = getAiRuntimeConfig();
   if (!aiConfig) {
     const fallback = createFallbackPlan(directorInput);
     return NextResponse.json({
-      ...buildPlanPayload(directorInput, fallback, references, 'offline'),
+      ...buildPlanPayload(directorInput, fallback, references, 'offline', direction),
       mode: 'offline',
       note: '当前使用可复现的离线导演引擎。本地接入 DeepSeek API Key 后会自动切换为 V4-Pro 生成。',
       agentRun: createOfflineAgentRun(runSeed(), 'missing-key'),
@@ -69,7 +83,7 @@ export async function POST(request: Request) {
     const fallback = createFallbackPlan(directorInput);
     const reason = quota.scope === 'ip' ? 'rate-limited' : 'daily-quota';
     return NextResponse.json({
-      ...buildPlanPayload(directorInput, fallback, references, 'offline'),
+      ...buildPlanPayload(directorInput, fallback, references, 'offline', direction),
       mode: 'offline',
       note: quota.scope === 'ip'
         ? '短时间内生成得有点频繁，本次使用离线导演引擎。稍等几分钟即可恢复真实模型通道。'
@@ -81,10 +95,14 @@ export async function POST(request: Request) {
   try {
     const output = await generateDirectorPlan(
       aiConfig,
-      `请为以下 Brief 生成完整短视频方案，并只输出符合 Schema 的 JSON。参考素材图片本身不会发送给你，请严格依据其中已经由用户确认的文字描述和一致性锁：\n${JSON.stringify(parsed.data, null, 2)}`,
+      [
+        '请为以下 Brief 生成完整短视频方案，并只输出符合 Schema 的 JSON。参考素材图片本身不会发送给你，请严格依据其中已经由用户确认的文字描述和一致性锁：',
+        JSON.stringify({ ...directorInput, references }, null, 2),
+        ...(direction ? ['', describeDirection(direction.direction, direction.keywords)] : []),
+      ].join('\n'),
     );
     return NextResponse.json({
-      ...buildPlanPayload(directorInput, output, references, 'ai'),
+      ...buildPlanPayload(directorInput, output, references, 'ai', direction),
       mode: 'ai',
       agentRun: createAiAgentRun(runSeed(), aiConfig.model, aiConfig.provider),
     });
@@ -97,7 +115,7 @@ export async function POST(request: Request) {
     });
     const fallback = createFallbackPlan(directorInput);
     return NextResponse.json({
-      ...buildPlanPayload(directorInput, fallback, references, 'offline'),
+      ...buildPlanPayload(directorInput, fallback, references, 'offline', direction),
       mode: 'offline',
       note: '模型暂时不可用，已切换到离线导演引擎，所有评分仍可继续使用。',
       agentRun: createOfflineAgentRun(runSeed(), 'model-error'),

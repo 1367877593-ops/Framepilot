@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import type { Issue } from '../../lib/issues';
 import { estimateTokens } from '../../lib/prompt-compiler';
+import { expandTerm, findVagueTerms } from '../../lib/prompt-lint';
+import type { ShotVariant } from '../../lib/shot-variants';
 import type { Shot, ShotMotion } from '../../lib/storyboard';
 import {
   CAMERA_AMPLITUDES,
@@ -47,15 +49,19 @@ function IssueList({ issues }: { issues: Issue[] }) {
 export function BilingualPromptPanel({
   shot,
   issues,
+  variants,
   onCopy,
   onPromptChange,
   onMotionChange,
+  onLockVariant,
 }: {
   shot: Shot;
   issues: Issue[];
+  variants: [ShotVariant, ShotVariant];
   onCopy: (value: string, label: string) => void;
   onPromptChange: (slot: PromptSlot, lang: Lang, value: string) => void;
   onMotionChange: (patch: Partial<ShotMotion>) => void;
+  onLockVariant: (variant: ShotVariant) => void;
 }) {
   // 海外视频模型的训练语料以英文为主，指令遵循度更高，所以英文是默认主版。
   const [lang, setLang] = useState<Lang>('en');
@@ -64,6 +70,7 @@ export function BilingualPromptPanel({
   const box = (slot: PromptSlot) => {
     const meta = slotMeta[slot];
     const value = shot.prompts[slot][lang];
+    const vague = findVagueTerms(value);
     return (
       <div key={slot} className="rounded-2xl border border-black/8 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -82,6 +89,23 @@ export function BilingualPromptPanel({
             </button>
           </div>
         </div>
+        {vague.length > 0 && (
+          <div className="mt-2.5 rounded-xl bg-[#fff0e7] px-3 py-2">
+            <p className="text-[10px] text-[#8f4528]">命中泛化评价词，点一下就地展开成可执行描述</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {vague.map(({ term, matched }) => (
+                <button
+                  key={term.code}
+                  onClick={() => onPromptChange(slot, lang, expandTerm(value, term.code, lang))}
+                  title={term.why}
+                  className="rounded-md border border-[#c4663d]/35 bg-white px-1.5 py-0.5 text-[11px] text-[#a44d28] transition hover:bg-[#c4663d] hover:text-white"
+                >
+                  {matched} →
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {value.length === 0 ? (
           <p className="mt-3 rounded-lg bg-black/[0.03] px-3 py-4 text-center text-[11px] text-black/30">
             当前模型预设不使用负面 Prompt
@@ -118,6 +142,61 @@ export function BilingualPromptPanel({
             ? '海外模型（Veo / Runway / Sora）用这一版'
             : '国内模型（可灵 / 即梦 / 海螺）用这一版。两版同源编译，不是互相机翻。'}
         </p>
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-black/8 bg-white p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-xs font-semibold text-[#1f4f45]">这个镜头的两种拍法</p>
+          <p className="text-[10px] text-black/35">
+            {shot.lockedVariant ? `已锁定变体 ${shot.lockedVariant}，再点一次可退回原始` : '未锁定，当前用的是原始方案'}
+          </p>
+        </div>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          {variants.map((variant) => {
+            const locked = shot.lockedVariant === variant.id;
+            return (
+              <div
+                key={variant.id}
+                className={`rounded-xl border p-3 transition ${
+                  locked ? 'border-[#1f4f45]/45 bg-[#f4f8f6]' : 'border-black/10 bg-[#fbfaf7]'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="rounded-md bg-[#1f4f45] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    {variant.id}
+                  </span>
+                  <span className="text-xs font-semibold">{variant.label}</span>
+                  <span
+                    className={`ml-auto rounded-full px-2 py-0.5 text-[10px] ${
+                      variant.riskLevel === '高'
+                        ? 'bg-[#f8dddd] text-[#8c2929]'
+                        : variant.riskLevel === '中'
+                          ? 'bg-[#fff0e7] text-[#a44d28]'
+                          : 'bg-[#edf3ef] text-[#1f4f45]'
+                    }`}
+                  >
+                    {variant.riskLevel}风险
+                  </span>
+                </div>
+                <p className="mt-2 text-[11px] leading-5 text-black/50">{variant.whyDifferent}</p>
+                <p className="mt-1.5 text-[10px] text-black/35">
+                  运镜 {cameraTerms[variant.shot.motion.camera].label} ·{' '}
+                  {amplitudeTerms[variant.shot.motion.cameraAmplitude].label}幅度
+                </p>
+                <button
+                  onClick={() => onLockVariant(variant)}
+                  className={`mt-2.5 w-full rounded-lg px-3 py-2 text-[11px] font-semibold transition ${
+                    locked
+                      ? 'bg-[#1f4f45] text-white'
+                      : 'border border-black/12 bg-white text-black/55 hover:border-black/30'
+                  }`}
+                >
+                  {locked ? '已锁定 · 点击退回原始' : `锁定变体 ${variant.id}`}
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="mt-4 rounded-2xl border border-black/8 bg-white p-4">

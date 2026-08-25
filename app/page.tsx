@@ -46,6 +46,8 @@ import {
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
 import { BilingualPromptPanel } from './components/bilingual-prompt-panel';
+import { StyleDirectionPicker, type StyleChoice } from './components/style-direction-picker';
+import { buildShotVariants, lockVariant, type ShotVariant } from '../lib/shot-variants';
 import { validateShotPrompts } from '../lib/motion-validator';
 import { compileShotPrompts } from '../lib/prompt-compiler';
 import type { Issue } from '../lib/issues';
@@ -285,8 +287,10 @@ function ShotCard({
   canRemove,
   evaluationStale,
   issues,
+  variants,
   onPromptChange,
   onMotionChange,
+  onLockVariant,
 }: {
   shot: Shot;
   index: number;
@@ -295,8 +299,10 @@ function ShotCard({
   onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
   issues: Issue[];
+  variants: [ShotVariant, ShotVariant];
   onPromptChange: (slot: 'image' | 'video' | 'negative', lang: 'en' | 'zh', value: string) => void;
   onMotionChange: (patch: Partial<Shot['motion']>) => void;
+  onLockVariant: (variant: ShotVariant) => void;
   onSplit: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
@@ -335,9 +341,11 @@ function ShotCard({
             <BilingualPromptPanel
               shot={shot}
               issues={issues}
+              variants={variants}
               onCopy={onCopy}
               onPromptChange={onPromptChange}
               onMotionChange={onMotionChange}
+              onLockVariant={onLockVariant}
             />
           </div>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
@@ -489,6 +497,9 @@ export default function Home() {
   const [form, setForm] = useState<DirectorInput>(initialInput);
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
   const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
+  /** 分镜之前选定的视觉方向。null 表示用户跳过，交给 Agent 自己定。 */
+  const [styleChoice, setStyleChoice] = useState<StyleChoice | null>(null);
+  const [styleSkipped, setStyleSkipped] = useState(false);
   const [dirtyShotIds, setDirtyShotIds] = useState<string[]>([]);
   // 增删镜头改变的是方案结构而不是某个镜头内容，需要单独标记评分已过期。
   const [structureDirty, setStructureDirty] = useState(false);
@@ -739,7 +750,7 @@ export default function Home() {
     setError('');
     setTab('overview');
     try {
-      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references }) });
+      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references, styleDirection: styleChoice }) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
       if (!data.plan || !data.mode || !data.agentRun) throw new Error('Agent 返回了不完整的分镜方案。');
@@ -764,6 +775,17 @@ export default function Home() {
       setLoading(false);
     }
   };
+
+  /**
+   * 每镜两个变体。它们是镜头的纯函数，不进存档——
+   * 5 个镜头存两套完整双语 Prompt 会让方案体积翻倍，而随时可以重算。
+   */
+  const shotVariants = useMemo(() => {
+    if (!plan) return new Map<string, [ShotVariant, ShotVariant]>();
+    return new Map(
+      plan.shots.map((shot) => [shot.id, buildShotVariants(shot, plan.styleBible, evaluationInput)]),
+    );
+  }, [plan, evaluationInput]);
 
   /** 动态语义与泛化词校验：跟着方案走，改一处就整片重算。 */
   const promptIssues = useMemo<Issue[]>(
@@ -803,6 +825,20 @@ export default function Home() {
           : {};
         return { ...shot, prompts, ...mirror };
       }),
+    } : current);
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /**
+   * 锁定 A/B 变体。变体永远从 variantBase 派生，所以来回切换与退回原始
+   * 都不会让镜头一路漂走。
+   */
+  const applyVariantLock = (id: string, variant: ShotVariant) => {
+    setPlan((current) => current ? {
+      ...current,
+      shots: current.shots.map((shot) => (shot.id === id ? lockVariant(shot, variant) : shot)),
     } : current);
     setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
     setActiveVersionId(null);
@@ -1128,7 +1164,17 @@ export default function Home() {
           <div className="mt-4"><SelectField label="创作目标" value={form.goal} options={['种草转化', '品牌展示', '知识分享', '故事表达']} onChange={(value) => updateForm('goal', value as DirectorInput['goal'])} /></div>
           <label className="mt-4 block"><FieldLabel>目标观众</FieldLabel><input value={form.audience} onChange={(event) => updateForm('audience', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label className="mt-4 block"><FieldLabel>视觉风格</FieldLabel><input value={form.style} onChange={(event) => updateForm('style', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
+          <div className="mt-5">
+            <StyleDirectionPicker
+              input={form}
+              choice={styleChoice}
+              onChoose={(next) => { setStyleChoice(next); if (next) setStyleSkipped(false); }}
+              onSkip={() => setStyleSkipped(true)}
+              disabled={loading}
+            />
+          </div>
           {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-3 py-2.5 text-xs leading-5 text-[#8f4528]">{error}</p>}
+          {!styleChoice && !styleSkipped && <p className="mt-4 rounded-xl bg-[#f5f4ef] px-3 py-2.5 text-[11px] leading-5 text-black/45">还没选风格方向。选一个能让全片视觉基调收敛，也可以直接跳过。</p>}
           <button onClick={() => (plan ? setRegenerateConfirm(true) : void generate())} disabled={!workspaceReady || loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{!workspaceReady ? '正在恢复工作区…' : loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
           {regenerateConfirm && (
             <div role="alertdialog" aria-label="确认重新生成方案" className="mt-3 rounded-2xl border border-[#c4663d]/25 bg-[#fff0e7] p-4">
@@ -1144,7 +1190,7 @@ export default function Home() {
               </div>
             </div>
           )}
-          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '镜头拆解'], ['3', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
+          <div className="mt-4 grid grid-cols-4 gap-1.5 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '风格预选'], ['3', '镜头拆解'], ['4', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
           {note && <p className="mt-4 border-t border-black/7 pt-4 text-[11px] leading-5 text-black/38">{note}</p>}
         </aside>
 
@@ -1158,7 +1204,7 @@ export default function Home() {
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
                 {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} variants={shotVariants.get(shot.id)!} onLockVariant={(variant) => applyVariantLock(shot.id, variant)} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
                 {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}

@@ -445,6 +445,8 @@ export function createFallbackPlan(input: DirectorInput): StoryboardPlan {
         transitionOut: item.motion.transitionOut,
       },
       prompts: { image: { en: '', zh: '' }, video: { en: '', zh: '' }, negative: { en: '', zh: '' } },
+      lockedVariant: null,
+      variantBase: null,
     };
 
     // 离线引擎不再手写 Prompt 字符串：它只负责结构化数据，
