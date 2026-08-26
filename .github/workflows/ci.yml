@@ -34,5 +34,11 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Production build
+      # 两条构建路径都要跑：npm run build 走 vinext（Cloudflare 方向），
+      # 而 Vercel 用的是 vercel.json 里的 npx next build。只验其中一条，
+      # CI 全绿也可能线上构建失败——git log 里几条 "Fix ... on Vercel" 就是这么来的。
+      - name: Production build (Cloudflare / vinext)
         run: npm run build
+
+      - name: Production build (Vercel / next)
+        run: npx next build

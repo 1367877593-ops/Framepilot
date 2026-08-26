@@ -45,6 +45,22 @@ import {
 } from '../lib/reference-library';
 import type { DirectorInput, Shot, StoryboardPlan } from '../lib/storyboard';
 import { MAX_WORKSPACE_VERSIONS, WorkspacePayloadSchema, type PlanVersion, type WorkspacePayload } from '../lib/workspace';
+import { BilingualPromptPanel } from './components/bilingual-prompt-panel';
+import { StyleDirectionPicker, type StyleChoice } from './components/style-direction-picker';
+import { buildShotVariants, lockVariant, type ShotVariant } from '../lib/shot-variants';
+import { GenerationPlanPanel } from './components/generation-plan-panel';
+import { ConsistencyBiblePanel } from './components/consistency-bible-panel';
+import { FailureDiagnosisPanel } from './components/failure-diagnosis-panel';
+import { renderPlanPrompts } from '../lib/compile-director-plan';
+import { DEFAULT_PRESET, type ModelPreset } from '../lib/model-presets';
+import { detectPlanRisks } from '../lib/risk-rules';
+import { applyShotFix, type ShotFixAction } from '../lib/shot-fixes';
+import { annotatePlatform, safeAreaHint } from '../lib/platform-rules';
+import type { ConsistencyBible } from '../lib/consistency-bible';
+import type { ShotLook } from '../lib/storyboard';
+import { validateShotPrompts } from '../lib/motion-validator';
+import { compileShotPrompts } from '../lib/prompt-compiler';
+import type { Issue } from '../lib/issues';
 
 const ReferenceLibraryPanel = dynamic(() =>
   import('./components/reference-library-panel').then((module) => module.ReferenceLibraryPanel),
@@ -280,6 +296,14 @@ function ShotCard({
   canAdd,
   canRemove,
   evaluationStale,
+  issues,
+  variants,
+  onPromptChange,
+  onMotionChange,
+  onLockVariant,
+  onFixIssue,
+  onLookChange,
+  platformTag,
 }: {
   shot: Shot;
   index: number;
@@ -287,6 +311,14 @@ function ShotCard({
   onSelect: () => void;
   onChange: (field: EditableShotField, value: string | number) => void;
   onCopy: (value: string, label: string) => void;
+  issues: Issue[];
+  variants: [ShotVariant, ShotVariant];
+  onPromptChange: (slot: 'image' | 'video' | 'negative', lang: 'en' | 'zh', value: string) => void;
+  onMotionChange: (patch: Partial<Shot['motion']>) => void;
+  onLockVariant: (variant: ShotVariant) => void;
+  onFixIssue: (issue: Issue) => void;
+  onLookChange: (look: ShotLook | null) => void;
+  platformTag: { hook: boolean; cover: boolean };
   onSplit: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
@@ -302,7 +334,7 @@ function ShotCard({
           <div><span className="text-3xl font-semibold tracking-[-0.07em] text-[#1f4f45]/75">{String(index + 1).padStart(2, '0')}</span><p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-black/35">{shot.framing}</p></div>
         </div>
         <div className="p-4 md:p-5">
-          <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{shot.title}</h3><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{shot.duration} 秒</span>{evaluationStale ? <span className="rounded-full bg-[#fff0e7] px-2.5 py-1 text-[10px] text-[#a44d28]">待重新评测</span> : <span className={`rounded-full px-2.5 py-1 text-[10px] ${shot.riskLevel === '高' ? 'bg-[#f8dddd] text-[#8c2929]' : shot.riskLevel === '中' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{shot.riskLevel}风险</span>}</div>
+          <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{shot.title}</h3><span className="rounded-full bg-[#f2eee5] px-2.5 py-1 text-[10px] text-black/45">{shot.duration} 秒</span>{platformTag.hook && <span className="rounded-full bg-[#e6efe9] px-2.5 py-1 text-[10px] font-semibold text-[#1f4f45]">钩子镜头</span>}{platformTag.cover && <span className="rounded-full bg-[#1f4f45] px-2.5 py-1 text-[10px] font-semibold text-white">封面帧</span>}{evaluationStale ? <span className="rounded-full bg-[#fff0e7] px-2.5 py-1 text-[10px] text-[#a44d28]">待重新评测</span> : <span className={`rounded-full px-2.5 py-1 text-[10px] ${shot.riskLevel === '高' ? 'bg-[#f8dddd] text-[#8c2929]' : shot.riskLevel === '中' ? 'bg-[#fff0e7] text-[#a44d28]' : 'bg-[#edf3ef] text-[#1f4f45]'}`}>{shot.riskLevel}风险</span>}</div>
           <p className="mt-2 text-sm leading-6 text-black/55">{shot.visual}</p>
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-black/38"><span>{shot.camera}</span><span>{shot.generationMethod}</span><span>{evaluationStale ? '可执行性待更新' : `可执行性 ${shot.score}`}</span></div>
         </div>
@@ -321,11 +353,19 @@ function ShotCard({
             <label><FieldLabel>转场 · 可编辑</FieldLabel><input value={shot.transition} onChange={(event) => onChange('transition', event.target.value)} className="w-full rounded-xl border border-black/10 bg-white px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           </div>
           <label className="mt-4 block"><FieldLabel>旁白 · 可编辑</FieldLabel><textarea value={shot.voiceover} onChange={(event) => onChange('voiceover', event.target.value)} className="min-h-20 w-full resize-y rounded-xl border border-black/10 bg-white p-3 text-sm leading-6 outline-none focus:border-[#1f4f45]/50" /></label>
-          <div className="mt-4 grid gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-black/8 bg-white p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#1f4f45]">图片 Prompt</p><button onClick={() => onCopy(shot.imagePrompt, '图片 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.imagePrompt} onChange={(event) => onChange('imagePrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
-            <div className="rounded-2xl border border-[#c4663d]/15 bg-[#fffaf6] p-4"><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#c4663d]">视频 Prompt</p><button onClick={() => onCopy(shot.videoPrompt, '视频 Prompt')} className="text-[11px] text-black/40 hover:text-black">复制</button></div><textarea value={shot.videoPrompt} onChange={(event) => onChange('videoPrompt', event.target.value)} className="mt-3 min-h-32 w-full resize-y bg-transparent text-xs leading-6 text-black/55 outline-none" /></div>
+          <div className="mt-4">
+            <BilingualPromptPanel
+              shot={shot}
+              issues={issues}
+              variants={variants}
+              onCopy={onCopy}
+              onPromptChange={onPromptChange}
+              onMotionChange={onMotionChange}
+              onLockVariant={onLockVariant}
+              onFixIssue={onFixIssue}
+              onLookChange={onLookChange}
+            />
           </div>
-          <label className="mt-4 block rounded-xl border border-black/7 bg-white px-4 py-3"><FieldLabel>负面约束 · 可编辑</FieldLabel><textarea value={shot.negativePrompt} onChange={(event) => onChange('negativePrompt', event.target.value)} className="min-h-16 w-full resize-y bg-transparent text-xs leading-5 text-black/50 outline-none" /></label>
           {evaluationStale ? <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">当前内容已修改。重新评测后，这里的镜头分数与风险建议会按最新内容刷新。</div> : shot.issues.length > 0 && <div className="mt-3 rounded-xl bg-[#fff0e7] px-4 py-3 text-xs leading-5 text-[#8f4528]">生成风险：{shot.issues.join('；')}</div>}
 
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/7 pt-4">
@@ -475,6 +515,13 @@ export default function Home() {
   const [form, setForm] = useState<DirectorInput>(initialInput);
   const [plan, setPlan] = useState<StoryboardPlan | null>(null);
   const [evaluationInput, setEvaluationInput] = useState<DirectorInput>(initialInput);
+  const [modelPreset, setModelPreset] = useState<ModelPreset>(DEFAULT_PRESET);
+  /** null 表示全选；用户可以只勾选部分镜头，未勾选的不计入生成成本 */
+  const [generationSelection, setGenerationSelection] = useState<string[] | null>(null);
+  const [bibleDirty, setBibleDirty] = useState(false);
+  /** 分镜之前选定的视觉方向。null 表示用户跳过，交给 Agent 自己定。 */
+  const [styleChoice, setStyleChoice] = useState<StyleChoice | null>(null);
+  const [styleSkipped, setStyleSkipped] = useState(false);
   const [dirtyShotIds, setDirtyShotIds] = useState<string[]>([]);
   // 增删镜头改变的是方案结构而不是某个镜头内容，需要单独标记评分已过期。
   const [structureDirty, setStructureDirty] = useState(false);
@@ -725,7 +772,7 @@ export default function Home() {
     setError('');
     setTab('overview');
     try {
-      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references }) });
+      const response = await fetch('/api/director', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...requestInput, references, styleDirection: styleChoice }) });
       const data = (await response.json()) as DirectorResponse;
       if (!response.ok) throw new Error(data.error ?? 'Agent 暂时无法生成方案。');
       if (!data.plan || !data.mode || !data.agentRun) throw new Error('Agent 返回了不完整的分镜方案。');
@@ -751,11 +798,200 @@ export default function Home() {
     }
   };
 
+  /**
+   * 每镜两个变体。它们是镜头的纯函数，不进存档——
+   * 5 个镜头存两套完整双语 Prompt 会让方案体积翻倍，而随时可以重算。
+   */
+  const shotVariants = useMemo(() => {
+    if (!plan) return new Map<string, [ShotVariant, ShotVariant]>();
+    return new Map(
+      plan.shots.map((shot) => [
+        shot.id,
+        buildShotVariants(shot, {
+          bible: plan.styleBible,
+          input: evaluationInput,
+          consistency: plan.consistency,
+        }),
+      ]),
+    );
+  }, [plan, evaluationInput]);
+
+  /** 动态语义与泛化词校验：跟着方案走，改一处就整片重算。 */
+  const promptIssues = useMemo<Issue[]>(
+    () => (plan
+      ? [
+          ...validateShotPrompts(plan.shots),
+          ...detectPlanRisks(plan.shots, modelPreset),
+          ...annotatePlatform(plan.shots, evaluationInput).issues,
+        ]
+      : []),
+    [plan, modelPreset, evaluationInput],
+  );
+
+  const platform = useMemo(
+    () => (plan ? annotatePlatform(plan.shots, evaluationInput) : null),
+    [plan, evaluationInput],
+  );
+
+  /** 换模型、改 Bible 都要整片重编译——两版 Prompt 与切片上限都会变。 */
+  const recompileAll = (next: { preset?: ModelPreset; consistency?: ConsistencyBible }) => {
+    setPlan((current) => {
+      if (!current) return current;
+      const withBible = next.consistency ? { ...current, consistency: next.consistency } : current;
+      return renderPlanPrompts(evaluationInput, withBible, {
+        preset: next.preset ?? modelPreset,
+      }) as typeof current;
+    });
+    setDirtyShotIds(plan ? plan.shots.map((shot) => shot.id) : []);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /**
+   * 一键修复。
+   * 所有来源的修复动作走同一个执行器，执行器告诉我们这次改的是一个镜头、
+   * 镜头数量，还是方案级设定——三条路径分开处理，不靠猜。
+   */
+  const applyIssueFix = (issue: Issue) => {
+    if (!issue.autoFix || !issue.shotId) return;
+    const shotId = issue.shotId;
+    const target = plan?.shots.find((shot) => shot.id === shotId);
+    if (!plan || !target) return;
+
+    const outcome = applyShotFix(
+      target,
+      issue.autoFix.action as ShotFixAction,
+      { ...issue.autoFix.payload, field: issue.field },
+    );
+
+    if (outcome.kind === 'split') { splitShot(shotId); return; }
+    if (outcome.kind === 'open-bible') {
+      setTab('references');
+      setToast('主体在多镜之间漂移，通常是锚点不够——去一致性 Bible 补上再同步全片');
+      window.setTimeout(() => setToast(''), 3200);
+      return;
+    }
+    if (outcome.kind === 'unhandled') return;
+
+    setPlan((current) => {
+      if (!current) return current;
+      const shots = current.shots.map((shot) => {
+        if (outcome.kind === 'cover-frame') return { ...shot, isCoverFrame: shot.id === shotId };
+        if (shot.id !== shotId) return shot;
+        return outcome.kind === 'shot' ? outcome.shot : shot;
+      });
+      return renderPlanPrompts(evaluationInput, { ...current, shots }, { preset: modelPreset }) as typeof current;
+    });
+    setDirtyShotIds((current) => current.includes(shotId) ? current : [...current, shotId]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+    setToast(
+      outcome.kind === 'cover-frame'
+        ? '已指定封面帧'
+        : '已按建议改写镜头，两版 Prompt 已重新编译',
+    );
+    window.setTimeout(() => setToast(''), 2400);
+  };
+
   const updateShot = (id: string, field: EditableShotField, value: string | number) => {
     setPlan((current) => current ? { ...current, shots: current.shots.map((shot) => shot.id === id ? { ...shot, [field]: value } : shot) } : current);
     setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
     setActiveVersionId(null);
     // 编译报告只描述最近一次编译；手动改动之后它就失效了，直到重新跑一次编译层。
+    setLastCompileReport(null);
+  };
+
+  /**
+   * 直接改 Prompt 文本是逃生舱：只写这一个语言版本，不回写结构化字段。
+   * 中文版同时镜像到 imagePrompt / videoPrompt，评测器与导出读的是那几个字段。
+   */
+  const updateShotPrompt = (
+    id: string,
+    slot: 'image' | 'video' | 'negative',
+    lang: 'en' | 'zh',
+    value: string,
+  ) => {
+    setPlan((current) => current ? {
+      ...current,
+      shots: current.shots.map((shot) => {
+        if (shot.id !== id) return shot;
+        const prompts = { ...shot.prompts, [slot]: { ...shot.prompts[slot], [lang]: value } };
+        const mirror = lang === 'zh'
+          ? {
+              image: { imagePrompt: value },
+              video: { videoPrompt: value },
+              negative: { negativePrompt: value },
+            }[slot]
+          : {};
+        return { ...shot, prompts, ...mirror };
+      }),
+    } : current);
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /**
+   * 锁定 A/B 变体。变体永远从 variantBase 派生，所以来回切换与退回原始
+   * 都不会让镜头一路漂走。
+   */
+  const applyVariantLock = (id: string, variant: ShotVariant) => {
+    setPlan((current) => current ? {
+      ...current,
+      shots: current.shots.map((shot) =>
+        shot.id === id
+          ? lockVariant(shot, variant, {
+              bible: current.styleBible,
+              input: evaluationInput,
+              consistency: current.consistency,
+            })
+          : shot,
+      ),
+    } : current);
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /** 单镜视觉覆盖同样属于结构化字段，改完立刻重编译。 */
+  const updateShotLook = (id: string, look: ShotLook | null) => {
+    setPlan((current) => {
+      if (!current) return current;
+      const shots = current.shots.map((shot) => (shot.id === id ? { ...shot, look } : shot));
+      return renderPlanPrompts(evaluationInput, { ...current, shots }, { preset: modelPreset }) as typeof current;
+    });
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
+    setLastCompileReport(null);
+  };
+
+  /** 改结构化动态语义会立刻重新编译两个语言版本——这正是分层的意义。 */
+  const updateShotMotion = (id: string, patch: Partial<Shot['motion']>) => {
+    setPlan((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        shots: current.shots.map((shot) => {
+          if (shot.id !== id) return shot;
+          const next = { ...shot, motion: { ...shot.motion, ...patch } };
+          const prompts = compileShotPrompts({
+            shot: next,
+            bible: current.styleBible,
+            input: evaluationInput,
+            consistency: current.consistency,
+          });
+          return {
+            ...next,
+            prompts,
+            imagePrompt: prompts.image.zh,
+            videoPrompt: prompts.video.zh,
+            negativePrompt: prompts.negative.zh || next.negativePrompt,
+          };
+        }),
+      };
+    });
+    setDirtyShotIds((current) => current.includes(id) ? current : [...current, id]);
+    setActiveVersionId(null);
     setLastCompileReport(null);
   };
 
@@ -1000,7 +1236,7 @@ export default function Home() {
   };
 
   const exportArtifacts = plan
-    ? buildExportArtifacts({ input: evaluationInput, plan, reviews: generationReviews, references: referenceAssets })
+    ? buildExportArtifacts({ input: evaluationInput, plan, reviews: generationReviews, references: referenceAssets, preset: modelPreset })
     : [];
 
   return (
@@ -1049,7 +1285,17 @@ export default function Home() {
           <div className="mt-4"><SelectField label="创作目标" value={form.goal} options={['种草转化', '品牌展示', '知识分享', '故事表达']} onChange={(value) => updateForm('goal', value as DirectorInput['goal'])} /></div>
           <label className="mt-4 block"><FieldLabel>目标观众</FieldLabel><input value={form.audience} onChange={(event) => updateForm('audience', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
           <label className="mt-4 block"><FieldLabel>视觉风格</FieldLabel><input value={form.style} onChange={(event) => updateForm('style', event.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f6] px-3 py-3 text-sm outline-none focus:border-[#1f4f45]/50" /></label>
+          <div className="mt-5">
+            <StyleDirectionPicker
+              input={form}
+              choice={styleChoice}
+              onChoose={(next) => { setStyleChoice(next); if (next) setStyleSkipped(false); }}
+              onSkip={() => setStyleSkipped(true)}
+              disabled={loading}
+            />
+          </div>
           {error && <p role="alert" className="mt-4 rounded-xl bg-[#fff0e7] px-3 py-2.5 text-xs leading-5 text-[#8f4528]">{error}</p>}
+          {!styleChoice && !styleSkipped && <p className="mt-4 rounded-xl bg-[#f5f4ef] px-3 py-2.5 text-[11px] leading-5 text-black/45">还没选风格方向。选一个能让全片视觉基调收敛，也可以直接跳过。</p>}
           <button onClick={() => (plan ? setRegenerateConfirm(true) : void generate())} disabled={!workspaceReady || loading || form.idea.trim().length < 10} className="mt-5 w-full rounded-2xl bg-[#1f4f45] px-4 py-3.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(31,79,69,0.22)] transition hover:bg-[#183f37] disabled:cursor-not-allowed disabled:opacity-45">{!workspaceReady ? '正在恢复工作区…' : loading ? '导演 Agent 工作中…' : plan ? '重新生成方案' : '生成创意与分镜'}</button>
           {regenerateConfirm && (
             <div role="alertdialog" aria-label="确认重新生成方案" className="mt-3 rounded-2xl border border-[#c4663d]/25 bg-[#fff0e7] p-4">
@@ -1065,7 +1311,7 @@ export default function Home() {
               </div>
             </div>
           )}
-          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '镜头拆解'], ['3', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
+          <div className="mt-4 grid grid-cols-4 gap-1.5 text-center text-[10px] text-black/38">{[['1', '需求理解'], ['2', '风格预选'], ['3', '镜头拆解'], ['4', '风险评测']].map(([step, label]) => <div key={step} className="rounded-xl bg-[#f5f4ef] px-1 py-2.5"><strong className="mr-1 text-[#1f4f45]">{step}</strong>{label}</div>)}</div>
           {note && <p className="mt-4 border-t border-black/7 pt-4 text-[11px] leading-5 text-black/38">{note}</p>}
         </aside>
 
@@ -1078,11 +1324,11 @@ export default function Home() {
               </div>
               <div className="bg-[#faf9f6]">
                 {tab === 'overview' && <Overview plan={plan} run={lastAgentRun} onNext={() => setTab('shots')} />}
-                {tab === 'references' && <ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />}
-                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
+                {tab === 'references' && <div className="space-y-4"><ReferenceLibraryPanel workspaceId={workspaceId} references={referenceAssets} storage={saveBackend} hasPlan={Boolean(plan)} onAdd={addReferenceAsset} onToggle={toggleReferenceAsset} onRemove={removeReferenceAsset} onApply={() => recompilePlan('references')} />{plan && <ConsistencyBiblePanel bible={plan.consistency} onChange={(next) => { setPlan((current) => current ? { ...current, consistency: next } : current); setBibleDirty(true); }} onSyncAll={() => { recompileAll({ consistency: plan.consistency }); setBibleDirty(false); setToast('锚点已逐字同步到全部镜头的两版 Prompt'); window.setTimeout(() => setToast(''), 2400); }} dirty={bibleDirty} />}</div>}
+                {tab === 'shots' && <div className="space-y-3 p-4 md:p-7"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-[#1f4f45]">SHOT LIST</p><h3 className="mt-1 text-xl font-semibold">点击镜头，检查并修改 Prompt</h3></div><span className={`rounded-full border px-3 py-1.5 text-[11px] ${evaluationStale ? 'border-[#c4663d]/20 bg-[#fff0e7] text-[#a44d28]' : 'border-black/8 bg-white text-black/40'}`}>{evaluationStale ? (dirtyShotIds.length > 0 ? `${dirtyShotIds.length} 个镜头待重新评测` : '方案结构已变，待重新评测') : '所有修改仅保存在当前页面'}</span></div><div className="mb-4"><GenerationPlanPanel shots={plan.shots} preset={modelPreset} selectedIds={generationSelection} onPresetChange={(next) => { setModelPreset(next); recompileAll({ preset: next }); }} onToggleShot={(shotId) => setGenerationSelection((current) => { const base = current ?? plan.shots.map((shot) => shot.id); return base.includes(shotId) ? base.filter((id) => id !== shotId) : [...base, shotId]; })} onToggleAll={(selectAll) => setGenerationSelection(selectAll ? null : [])} /></div>{platform && <p className="mb-3 rounded-xl bg-[#f5f4ef] px-3 py-2.5 text-[11px] leading-5 text-black/50"><span className="font-semibold text-[#1f4f45]">{evaluationInput.platform} 适配</span>　{safeAreaHint(platform.rule)}　·　开场钩子窗口 {platform.rule.hookWindowSeconds} 秒</p>}<div className="mb-4"><ShotTimingBar shots={plan.shots} target={evaluationInput.duration} stale={evaluationStale} selectedShotId={selectedShot} onSelectShot={focusShot} onRebalance={rebalanceShotDurations} /></div>{plan.shots.map((shot, index) => <ShotCard key={shot.id} shot={shot} index={index} selected={selectedShot === shot.id} onSelect={() => setSelectedShot(selectedShot === shot.id ? null : shot.id)} onChange={(field, value) => updateShot(shot.id, field, value)} onCopy={copyText} issues={promptIssues.filter((issue) => issue.shotId === shot.id)} variants={shotVariants.get(shot.id)!} onLockVariant={(variant) => applyVariantLock(shot.id, variant)} onFixIssue={applyIssueFix} onLookChange={(look) => updateShotLook(shot.id, look)} platformTag={{ hook: Boolean(platform?.hookShotIds.includes(shot.id)), cover: shot.isCoverFrame }} onPromptChange={(slot, lang, value) => updateShotPrompt(shot.id, slot, lang, value)} onMotionChange={(patch) => updateShotMotion(shot.id, patch)} onSplit={() => splitShot(shot.id)} onDuplicate={() => duplicateShot(shot.id)} onRemove={() => removeShot(shot.id)} canSplit={splitDurationInTwo(shot.duration) !== null} canAdd={plan.shots.length < MAX_SHOT_COUNT} canRemove={plan.shots.length > MIN_SHOT_COUNT} evaluationStale={dirtyShotIds.includes(shot.id)} />)}<div className="flex flex-wrap justify-end gap-3 pt-3">{evaluationStale && <button onClick={() => setTab('evaluation')} className="rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-black/60">查看上次评测</button>}<button onClick={reevaluate} className="rounded-xl bg-[#1f4f45] px-5 py-3 text-sm font-semibold text-white">{evaluationStale ? '重新评测并查看结果 →' : '查看生成前评测 →'}</button></div></div>}
                 {tab === 'evaluation' && <Evaluation plan={plan} evaluationStale={evaluationStale} onReevaluate={reevaluate} onRepair={() => recompilePlan('repair')} onRebalance={rebalanceShotDurations} targetDuration={evaluationInput.duration} lastChange={lastEvaluationChange} compileReport={lastCompileReport} onOpenResults={() => setTab('results')} />}
                 {tab === 'history' && <VersionHistory versions={versions} activeVersionId={activeVersionId} onRestore={restoreVersion} />}
-                {tab === 'results' && <GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} />}
+                {tab === 'results' && <div className="space-y-4"><GenerationReviewPanel plan={plan} workspaceId={workspaceId} reviews={generationReviews} onAdd={addGenerationReview} onUpdate={updateGenerationReview} onApplyPrompt={applyReviewPrompt} storage={saveBackend} /><FailureDiagnosisPanel shots={plan.shots} onFix={applyIssueFix} /></div>}
                 {tab === 'adapters' && <PromptAdapterPanel plan={plan} onCopy={copyText} />}
               </div>
             </>

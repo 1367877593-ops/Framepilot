@@ -28,13 +28,20 @@ type RunSeed = {
   durationMs: number;
 };
 
+export type FallbackReason = 'missing-key' | 'model-error' | 'rate-limited' | 'daily-quota';
+
+const fallbackReasons: Record<FallbackReason, string> = {
+  'missing-key': '未配置可用的模型密钥，因此没有发起外部模型请求。',
+  'model-error': '外部模型调用未成功，系统已安全降级，未向页面暴露敏感错误信息。',
+  'rate-limited': '短时间内的真实模型调用次数已达上限，本次改用离线导演引擎，稍后可再试。',
+  'daily-quota': '演示版今日的真实模型调用额度已用完，本次改用离线导演引擎，全部功能仍可使用。',
+};
+
 export function createOfflineAgentRun(
   seed: RunSeed,
-  reason: 'missing-key' | 'model-error',
+  reason: FallbackReason,
 ): AgentRun {
-  const fallbackReason = reason === 'missing-key'
-    ? '未配置可用的模型密钥，因此没有发起外部模型请求。'
-    : '外部模型调用未成功，系统已安全降级，未向页面暴露敏感错误信息。';
+  const fallbackReason = fallbackReasons[reason];
   return AgentRunSchema.parse({
     ...seed,
     engine: 'offline',
